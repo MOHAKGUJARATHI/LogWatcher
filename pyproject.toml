@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "logwatch"
+version = "0.1.0"
+description = "Local-first log monitoring agent"
+requires-python = ">=3.11"
+dependencies = [
+    "drain3",
+    "watchdog",
+    "typer",
+    "rich",
+    "pydantic",
+    "pyyaml",
+    "psutil",
+    "plyer",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+logwatch = "logwatch.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]

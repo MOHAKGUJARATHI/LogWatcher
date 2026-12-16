@@ -1,0 +1,7 @@
+db_path: "%APPDATA%\\logwatch\\logwatch.db"
+level_filter:
+  - WARN
+  - ERROR
+  - CRITICAL
+poll_interval_seconds: 1.0
+retention_days: 7

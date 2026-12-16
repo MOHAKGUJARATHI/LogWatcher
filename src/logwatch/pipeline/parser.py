@@ -201,12 +201,15 @@ def parse_event(event: LogEvent) -> LogEvent:
     if level is None:
         emb_match = _EMBEDDED_LEVEL_RE.search(remaining)
         if emb_match is not None:
-            token = emb_match.group("bracketed") or emb_match.group("bare")
-            level = _normalize_level(token)
-            before = remaining[:emb_match.start()].rstrip(" \t-:|")
-            after = _strip_separators(remaining[emb_match.end():])
-            remaining = f"{before} {after}".strip() if before and after else (before or after)
-            matched = True
+            is_bracketed = emb_match.group("bracketed") is not None
+            token_index = len(remaining[:emb_match.start()].split())
+            if token_index < 5 and (is_bracketed or timestamp is not None):
+                token = emb_match.group("bracketed") or emb_match.group("bare")
+                level = _normalize_level(token)
+                before = remaining[:emb_match.start()].rstrip(" \t-:|")
+                after = _strip_separators(remaining[emb_match.end():])
+                remaining = f"{before} {after}".strip() if before and after else (before or after)
+                matched = True
 
     message = remaining if matched else raw
     return LogEvent(

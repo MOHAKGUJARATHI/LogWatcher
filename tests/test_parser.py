@@ -163,3 +163,9 @@ def test_requested_parser_edge_cases() -> None:
     # 9. Word-boundary: "ERRORS in module" and "information" -> level None
     assert parse_event(_ev("ERRORS in module")).level is None
     assert parse_event(_ev("information")).level is None
+
+    # 10. Bare uppercase without timestamp / past first 5 tokens -> level None
+    ev10 = parse_event(_ev("Got ERROR code from vendor"))
+    assert ev10.level is None
+    assert ev10.message == "Got ERROR code from vendor"
+    assert parse_event(_ev("2026-12-16 10:01:02 one two three four five ERROR six")).level is None

@@ -32,6 +32,11 @@ Python 3.11+, src layout, drain3, watchdog, typer, rich, pydantic, pyyaml, psuti
 10. Keep per-line processing cheap: normalize, hash, counter update. No heavy work per line.
 11. New log sources go behind the Source interface in sources/base.py.
 12. Windows. Use the project .venv only: .venv\Scripts\python -m pip ... and .venv\Scripts\python -m pytest.
+## Git
+13. Work only on the current feature branch. Never commit to main.
+14. Small commits using Conventional Commits (feat:, fix:, test:, docs:, chore:).
+15. DO NOT push, merge, rebase, force-push, or change remotes. Mohak does that.
+16. Before committing, run `git status`. Never commit .env, *.db, or real logs.
 
 ## DO NOT
 

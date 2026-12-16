@@ -1,0 +1,8 @@
+2026-12-16 10:01:02,123 ERROR Unhandled exception in worker
+Traceback (most recent call last):
+  File "src/worker.py", line 42, in process_job
+    result = parse_payload(raw)
+  File "src/worker.py", line 18, in parse_payload
+    return int(raw)
+ValueError: invalid literal for int() with base 10: 'abc'
+2026-12-16 10:01:03,005 INFO Worker ready for next job

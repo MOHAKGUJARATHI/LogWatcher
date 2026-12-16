@@ -1,0 +1,7 @@
+2026-12-16T10:20:00.123+05:30 [INFO] Server listening on port 8080
+2026-12-16 10:20:01,500 WARN - Slow query detected (1200ms)
+Dec 16 10:20:02 [critical] Service heartbeat missed
+10:20:03 DEBUG: Cache hit for key session
+[ERROR] 2026-12-16 10:20:04 Connection reset by peer
+Plain line with info word inside and no timestamp or level
+Traceback (most recent call last):

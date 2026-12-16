@@ -1,0 +1,9 @@
+2026-12-16T10:05:10.456Z ERROR com.example.ApiException: Failed to handle request
+	at com.example.Controller.handle(Controller.java:88)
+	at com.example.Server.dispatch(Server.java:41)
+	... 12 more
+Caused by: java.net.ConnectException: Connection refused
+	at java.base/sun.nio.ch.Net.connect0(Native Method)
+	at com.example.DbClient.open(DbClient.java:29)
+... 5 more
+2026-12-16T10:05:11.000Z WARN Retrying connection

@@ -24,6 +24,7 @@ base.py # Source interface: read() -> Iterator[LogEvent]
 file_tailer.py # rotation + saved read position
 command_wrapper.py # logwatch run -- <cmd>
 pipeline/
+parser.py
 multiline.py
 normalizer.py
 miner.py # drain3 wrapper

@@ -1,0 +1,6 @@
+{"timestamp": "2026-12-16T10:15:00Z", "level": "warning", "message": "Disk usage at 85%"}
+{"time": "2026-12-16 10:15:01,250", "levelname": "ERR", "msg": "Failed to write cache"}
+{"ts": "Dec 16 10:15:02", "severity": "fatal", "message": "Out of memory"}
+{"ts": "10:15:03", "level": "trace", "msg": "Entering loop"}
+{"extra": "no message or level keys"}
+{not valid json at all

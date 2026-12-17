@@ -1,14 +1,114 @@
 """CLI entrypoint for logwatch."""
 
+from collections.abc import Callable
+from pathlib import Path
+import time
+
+from rich.console import Console
+from rich.table import Table
 import typer
+
+from logwatch.config import load_config
+from logwatch.pipeline.miner import TemplateMiner
+from logwatch.pipeline.multiline import MultilineJoiner
+from logwatch.pipeline.runner import Outcome, Pipeline
+from logwatch.sources.file_tailer import FileTailer
+from logwatch.store.db import Store
+from logwatch.store.retention import purge_samples
 
 app = typer.Typer(help="Local-first log monitoring agent.")
 
 
+def _print_new_outcomes(outcomes: list[Outcome]) -> None:
+    """Print one line for each newly discovered template."""
+    for outcome in outcomes:
+        if outcome.is_new:
+            typer.echo(f"NEW #{outcome.cluster_id} {outcome.template}")
+
+
+def _print_summary_table(store: Store, console: Console) -> None:
+    """Render a Rich table of the top 20 templates by count."""
+    table = Table(title="Top Templates")
+    table.add_column("ID", justify="right", style="cyan")
+    table.add_column("Count", justify="right", style="magenta")
+    table.add_column("Level", style="yellow")
+    table.add_column("Template", overflow="fold")
+
+    for row in store.list_templates(order="count", limit=20):
+        table.add_row(
+            str(row["id"]),
+            str(row["total_count"]),
+            str(row["level"] or ""),
+            str(row["template"]),
+        )
+    console.print(table)
+
+
+def run_watch(
+    file: Path,
+    from_start: bool = False,
+    config: Path | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    clock: Callable[[], float] | None = None,
+    console: Console | None = None,
+) -> None:
+    """Tail ``file`` through the logwatch pipeline until interrupted."""
+    sleep = sleep_fn or time.sleep
+    clk = clock or time.monotonic
+    settings = load_config(config)
+    resolved_path = file.resolve()
+    source_key = str(resolved_path)
+    out_console = console or Console()
+
+    with Store(settings.db_path) as store:
+        purge_samples(store, older_than_days=settings.retention_days)
+        miner = TemplateMiner(state_path=settings.state_path)
+        joiner = MultilineJoiner(clock=clk)
+
+        initial_state = None if from_start else store.load_source_state(source_key)
+        tailer = FileTailer(
+            resolved_path,
+            from_start=from_start,
+            poll_interval=settings.poll_interval_seconds,
+            initial_state=initial_state,
+        )
+        pipeline = Pipeline(
+            store=store,
+            miner=miner,
+            joiner=joiner,
+            settings=settings,
+            clock=clk,
+            state_provider=lambda: (source_key, *tailer.state()),
+        )
+
+        if not resolved_path.exists():
+            typer.echo(f"Waiting for {file}...")
+
+        try:
+            while True:
+                for event in tailer.read_available():
+                    _print_new_outcomes(pipeline.process(event))
+                _print_new_outcomes(pipeline.tick())
+                sleep(settings.poll_interval_seconds)
+        except KeyboardInterrupt:
+            _print_new_outcomes(pipeline.close())
+            _print_summary_table(store, out_console)
+        finally:
+            tailer.close()
+
+
 @app.command()
-def watch() -> None:
-    """Tail a log file."""
-    typer.echo("not implemented")
+def watch(
+    file: Path = typer.Argument(..., help="Log file to tail."),
+    from_start: bool = typer.Option(
+        False, "--from-start", help="Read from the beginning of the file."
+    ),
+    config: Path | None = typer.Option(
+        None, "--config", help="Path to YAML configuration file."
+    ),
+) -> None:
+    """Tail a log file and track error templates."""
+    run_watch(file=file, from_start=from_start, config=config)
 
 
 @app.command()

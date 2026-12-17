@@ -8,6 +8,7 @@
 - Implemented `parse_event` (`src/logwatch/pipeline/parser.py`) for ISO 8601, syslog, bare time, level normalization, and JSON logs, plus `MultilineJoiner` (`src/logwatch/pipeline/multiline.py`) for stack trace joining, idle/shutdown flushing, and line capping, with fixtures and tests in `tests/test_parser.py` and `tests/test_multiline.py`
 - Implemented `normalize` and `build_signature` (`src/logwatch/pipeline/normalizer.py`) and `TemplateMiner` / `MineResult` (`src/logwatch/pipeline/miner.py`) wrapping Drain3 with optional `FilePersistence`, plus tests in `tests/test_normalizer.py` and `tests/test_miner.py`
 - Implemented `Store` (`src/logwatch/store/db.py`) in SQLite WAL mode with schema versioning, UTC timestamps, severity escalation, `ON CONFLICT` hourly counts, 3-sample cap, alerts/events/source_state persistence, and `purge_samples` (`src/logwatch/store/retention.py`), plus tests in `tests/test_store.py` and `tests/test_retention.py`
+- Implemented `redact` (`src/logwatch/explain/redact.py`) with linear `str.find` PEM redaction, key-value secret masking, bearer/JWT/known token masking, credentialed URL/email/IPv4/home-dir username masking, and safe `extra_patterns`, plus tests and adversarial 200k-repeat benchmarks in `tests/test_redact.py`
 
 ## Next
 

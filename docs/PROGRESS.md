@@ -7,10 +7,11 @@
 - Implemented `LogEvent` dataclass (`src/logwatch/models.py`), abstract `Source` (`src/logwatch/sources/base.py`), and `FileTailer` (`src/logwatch/sources/file_tailer.py`) with rotation, truncation, missing-file waiting, partial-line holdback, and `state()`/`initial_state` support, plus tests in `tests/test_file_tailer.py`
 - Implemented `parse_event` (`src/logwatch/pipeline/parser.py`) for ISO 8601, syslog, bare time, level normalization, and JSON logs, plus `MultilineJoiner` (`src/logwatch/pipeline/multiline.py`) for stack trace joining, idle/shutdown flushing, and line capping, with fixtures and tests in `tests/test_parser.py` and `tests/test_multiline.py`
 - Implemented `normalize` and `build_signature` (`src/logwatch/pipeline/normalizer.py`) and `TemplateMiner` / `MineResult` (`src/logwatch/pipeline/miner.py`) wrapping Drain3 with optional `FilePersistence`, plus tests in `tests/test_normalizer.py` and `tests/test_miner.py`
+- Implemented `Store` (`src/logwatch/store/db.py`) in SQLite WAL mode with schema versioning, UTC timestamps, severity escalation, `ON CONFLICT` hourly counts, 3-sample cap, alerts/events/source_state persistence, and `purge_samples` (`src/logwatch/store/retention.py`), plus tests in `tests/test_store.py` and `tests/test_retention.py`
 
 ## Next
 
-- Week 1: configuration (`config.py`), `store/db.py` (SQLite WAL + `source_state` persistence), `logwatch watch`
+- Week 1: configuration (`config.py`), `logwatch watch`
 
 ## Open issues
 

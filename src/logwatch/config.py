@@ -1,1 +1,44 @@
 """Configuration loading and validation."""
+
+import os
+from pathlib import Path
+
+from pydantic import BaseModel, Field, model_validator
+import yaml
+
+
+class Settings(BaseModel):
+    """Validated runtime settings for logwatch."""
+
+    db_path: str = "%APPDATA%\\logwatch\\logwatch.db"
+    level_filter: list[str] = Field(default_factory=lambda: ["WARN", "ERROR", "CRITICAL"])
+    poll_interval_seconds: float = 1.0
+    retention_days: int = 7
+    state_path: str | None = None
+    commit_interval_seconds: float = 1.0
+    extra_redact_patterns: list[tuple[str, str]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _resolve_paths(self) -> "Settings":
+        """Expand environment variables in paths and default state_path next to db_path."""
+        self.db_path = str(Path(os.path.expandvars(self.db_path)))
+        if self.state_path is None:
+            self.state_path = str(Path(self.db_path).with_name("drain3_state.bin"))
+        else:
+            self.state_path = str(Path(os.path.expandvars(self.state_path)))
+        return self
+
+
+def load_config(path: str | Path | None = None) -> Settings:
+    """Load settings from YAML at ``path`` or ``./config.yaml`` if present, else defaults."""
+    if path is not None:
+        config_file = Path(os.path.expandvars(str(path)))
+        raw_data = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
+        return Settings.model_validate(raw_data)
+
+    default_file = Path("config.yaml")
+    if default_file.is_file():
+        raw_data = yaml.safe_load(default_file.read_text(encoding="utf-8")) or {}
+        return Settings.model_validate(raw_data)
+
+    return Settings()

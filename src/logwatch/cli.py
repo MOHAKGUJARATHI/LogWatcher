@@ -1,11 +1,20 @@
 """CLI entrypoint for logwatch."""
 
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+import json
+import os
 from pathlib import Path
+import re
+import sqlite3
 import time
+from typing import Any
 
+import psutil
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 import typer
 
 from logwatch.alerts.bundler import Bundler
@@ -20,6 +29,162 @@ from logwatch.store.db import Store
 from logwatch.store.retention import purge_samples
 
 app = typer.Typer(help="Local-first log monitoring agent.")
+
+_LOCK_FILENAME = "watch.lock.json"
+_LOCK_STALE_SECONDS = 60.0
+_LOCK_REFRESH_SECONDS = 10.0
+_SINCE_RE = re.compile(r"^([1-9]\d*)([mhd])$")
+_CTRL_SPACE_RE = re.compile(r"[\r\n\t]+")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_CTRL_KEEP_NEWLINE_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
+_REPORT_CONSOLE_WIDTH = 120
+
+
+class TemplateStatus(str, Enum):
+    """Allowed template statuses for CLI filtering."""
+
+    new = "new"
+    known = "known"
+    muted = "muted"
+    resolved = "resolved"
+
+
+def _safe_text(value: object, preserve_newlines: bool = False) -> Text:
+    """Strip control characters (including ESC) and wrap as literal Rich ``Text``."""
+    raw = str(value) if value is not None else ""
+    if preserve_newlines:
+        cleaned = _CTRL_KEEP_NEWLINE_RE.sub("", raw)
+    else:
+        cleaned = _CTRL_SPACE_RE.sub(" ", raw)
+        cleaned = _CTRL_CHARS_RE.sub("", cleaned)
+    return Text(cleaned)
+
+
+def _make_console(console: Console | None = None) -> Console:
+    """Return a width-stable Rich Console so CLI/test output is consistent."""
+    return console or Console(width=_REPORT_CONSOLE_WIDTH, no_color=True, legacy_windows=False)
+
+
+def _parse_since(spec: str, now_utc: datetime | None = None) -> datetime:
+    """Parse ``<int>m|h|d`` into a UTC datetime floored to the start of its hour."""
+    match = _SINCE_RE.match(spec.strip())
+    if match is None:
+        raise ValueError(f"Invalid --since value: {spec!r}. Expected e.g. 30m, 6h, 7d.")
+    amount = int(match.group(1))
+    unit = match.group(2)
+    now = now_utc or datetime.now(timezone.utc)
+    if unit == "m":
+        delta = timedelta(minutes=amount)
+    elif unit == "h":
+        delta = timedelta(hours=amount)
+    else:
+        delta = timedelta(days=amount)
+    return (now - delta).replace(minute=0, second=0, microsecond=0)
+
+
+def _lock_path_for(db_path: str | Path) -> Path:
+    """Return the watch lock file path beside ``db_path``."""
+    return Path(db_path).parent / _LOCK_FILENAME
+
+
+def _read_lock(lock_path: Path) -> dict[str, Any] | None:
+    """Read and parse ``watch.lock.json``, returning None if missing or invalid."""
+    try:
+        raw = lock_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return None
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return None
+        return data
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _is_lock_alive(lock_data: dict[str, Any] | None, now_utc: datetime) -> bool:
+    """Return True if the lock references a living PID updated within 60 seconds."""
+    if not lock_data:
+        return False
+    pid = lock_data.get("pid")
+    updated_raw = lock_data.get("updated_at")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if not isinstance(updated_raw, str):
+        return False
+    try:
+        updated_dt = datetime.fromisoformat(updated_raw)
+        if updated_dt.tzinfo is None:
+            updated_dt = updated_dt.replace(tzinfo=timezone.utc)
+        else:
+            updated_dt = updated_dt.astimezone(timezone.utc)
+    except ValueError:
+        return False
+    age = (now_utc - updated_dt).total_seconds()
+    return age < _LOCK_STALE_SECONDS and psutil.pid_exists(pid)
+
+
+def _write_lock_refresh(lock_path: Path, payload: dict[str, Any]) -> None:
+    """Atomically overwrite ``watch.lock.json`` with an updated payload."""
+    tmp_path = lock_path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp_path, lock_path)
+
+
+def _acquire_watch_lock(lock_path: Path, watched_file: str) -> dict[str, Any]:
+    """Atomically create ``watch.lock.json``, overwriting a stale lock once if needed."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    now_utc = datetime.now(timezone.utc)
+    now_iso = now_utc.isoformat()
+    payload = {
+        "pid": os.getpid(),
+        "file": watched_file,
+        "started_at": now_iso,
+        "updated_at": now_iso,
+    }
+    encoded = json.dumps(payload).encode("utf-8")
+
+    for attempt in range(2):
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, encoded)
+            finally:
+                os.close(fd)
+            return payload
+        except FileExistsError:
+            existing = _read_lock(lock_path)
+            if _is_lock_alive(existing, now_utc):
+                pid = existing["pid"]  # type: ignore[index]
+                typer.echo(f"Another watcher (pid {pid}) is using this database")
+                raise typer.Exit(code=1)
+            if attempt == 0:
+                lock_path.unlink(missing_ok=True)
+                continue
+            typer.echo("Another watcher is using this database")
+            raise typer.Exit(code=1)
+
+    raise typer.Exit(code=1)
+
+
+def _open_store_or_exit(config: Path | None, read_only: bool) -> tuple[Store, Path]:
+    """Load config and open an existing DB, printing concise errors and exiting 1 on failure."""
+    settings = load_config(config)
+    db_path = Path(settings.db_path)
+    try:
+        store = Store.open_existing(db_path, read_only=read_only)
+    except FileNotFoundError:
+        typer.echo("No database yet. Run: logwatch watch <file>")
+        raise typer.Exit(code=1)
+    except RuntimeError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1)
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc).lower():
+            typer.echo("Database busy, try again in a moment")
+        else:
+            typer.echo(f"Database error: {exc}")
+        raise typer.Exit(code=1)
+    return store, db_path
 
 
 def _handle_outcomes(
@@ -47,7 +212,7 @@ def _print_summary_table(store: Store, console: Console) -> None:
             str(row["id"]),
             str(row["total_count"]),
             str(row["level"] or ""),
-            str(row["template"]),
+            _safe_text(row["template"]),
         )
     console.print(table)
 
@@ -69,57 +234,72 @@ def run_watch(
     source_key = str(resolved_path)
     out_console = console or Console()
 
-    if no_notify or not settings.notify_enabled:
-        notifier: ConsoleNotifier | DesktopNotifier = ConsoleNotifier()
-    else:
-        notifier = DesktopNotifier(
-            timeout_critical=settings.notify_timeout_critical,
-            timeout_medium=settings.notify_timeout_medium,
-            clock=clk,
-        )
-    bundler = Bundler(notifier=notifier, settings=settings, clock=clk)
+    lock_path = _lock_path_for(settings.db_path)
+    lock_payload = _acquire_watch_lock(lock_path, source_key)
+    last_lock_refresh = clk()
+    notifier: ConsoleNotifier | DesktopNotifier | None = None
+    tailer: FileTailer | None = None
 
-    with Store(settings.db_path) as store:
-        purge_samples(store, older_than_days=settings.retention_days)
-        miner = TemplateMiner(state_path=settings.state_path)
-        joiner = MultilineJoiner(clock=clk)
-        detector = Detector(store=store, settings=settings)
+    try:
+        if no_notify or not settings.notify_enabled:
+            notifier = ConsoleNotifier()
+        else:
+            notifier = DesktopNotifier(
+                timeout_critical=settings.notify_timeout_critical,
+                timeout_medium=settings.notify_timeout_medium,
+                clock=clk,
+            )
+        bundler = Bundler(notifier=notifier, settings=settings, clock=clk)
 
-        initial_state = None if from_start else store.load_source_state(source_key)
-        tailer = FileTailer(
-            resolved_path,
-            from_start=from_start,
-            poll_interval=settings.poll_interval_seconds,
-            initial_state=initial_state,
-        )
-        pipeline = Pipeline(
-            store=store,
-            miner=miner,
-            joiner=joiner,
-            settings=settings,
-            clock=clk,
-            state_provider=lambda: (source_key, *tailer.state()),
-        )
+        with Store(settings.db_path) as store:
+            purge_samples(store, older_than_days=settings.retention_days)
+            miner = TemplateMiner(state_path=settings.state_path)
+            joiner = MultilineJoiner(clock=clk)
+            detector = Detector(store=store, settings=settings)
 
-        if not resolved_path.exists():
-            typer.echo(f"Waiting for {file}...")
+            initial_state = None if from_start else store.load_source_state(source_key)
+            tailer = FileTailer(
+                resolved_path,
+                from_start=from_start,
+                poll_interval=settings.poll_interval_seconds,
+                initial_state=initial_state,
+            )
+            pipeline = Pipeline(
+                store=store,
+                miner=miner,
+                joiner=joiner,
+                settings=settings,
+                clock=clk,
+                state_provider=lambda: (source_key, *tailer.state()),  # type: ignore[union-attr]
+            )
 
-        try:
-            while True:
-                for event in tailer.read_available():
-                    _handle_outcomes(detector, bundler, pipeline.process(event))
-                _handle_outcomes(detector, bundler, pipeline.tick())
-                bundler.flush_due()
-                sleep(settings.poll_interval_seconds)
-        except KeyboardInterrupt:
-            _handle_outcomes(detector, bundler, pipeline.close())
-            store.commit()
-            bundler.flush()
+            if not resolved_path.exists():
+                typer.echo(f"Waiting for {file}...")
+
+            try:
+                while True:
+                    for event in tailer.read_available():
+                        _handle_outcomes(detector, bundler, pipeline.process(event))
+                    _handle_outcomes(detector, bundler, pipeline.tick())
+                    bundler.flush_due()
+                    now_mono = clk()
+                    if (now_mono - last_lock_refresh) >= _LOCK_REFRESH_SECONDS:
+                        lock_payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+                        _write_lock_refresh(lock_path, lock_payload)
+                        last_lock_refresh = now_mono
+                    sleep(settings.poll_interval_seconds)
+            except KeyboardInterrupt:
+                _handle_outcomes(detector, bundler, pipeline.close())
+                store.commit()
+                bundler.flush()
+                notifier.close()
+                _print_summary_table(store, out_console)
+    finally:
+        if notifier is not None:
             notifier.close()
-            _print_summary_table(store, out_console)
-        finally:
-            notifier.close()
+        if tailer is not None:
             tailer.close()
+        lock_path.unlink(missing_ok=True)
 
 
 @app.command()
@@ -140,32 +320,229 @@ def watch(
 
 
 @app.command()
+def report(
+    top: int = typer.Option(20, "--top", help="Maximum number of templates to show."),
+    since: str = typer.Option(
+        "24h",
+        "--since",
+        help="Time window with hour resolution (e.g. 30m, 6h, 7d).",
+    ),
+    status_filter: TemplateStatus | None = typer.Option(
+        None, "--status", help="Filter by template status."
+    ),
+    template_id: int | None = typer.Option(
+        None, "--id", help="Show detailed view for one template ID."
+    ),
+    config: Path | None = typer.Option(
+        None, "--config", help="Path to YAML configuration file."
+    ),
+) -> None:
+    """Show patterns and counts (or details for one template with --id)."""
+    if top < 1:
+        typer.echo("--top must be at least 1")
+        raise typer.Exit(code=1)
+
+    since_dt: datetime | None = None
+    if template_id is None:
+        try:
+            since_dt = _parse_since(since)
+        except ValueError as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(code=1)
+
+    console = _make_console()
+    store, _ = _open_store_or_exit(config, read_only=True)
+    try:
+        if template_id is not None:
+            tpl = store.get_template(template_id)
+            if tpl is None:
+                typer.echo(f"Template {template_id} not found")
+                raise typer.Exit(code=1)
+
+            console.print(Text(f"Template #{tpl['id']}"))
+            console.print(_safe_text(tpl["template"], preserve_newlines=False))
+            console.print(
+                Text(
+                    f"Status: {tpl['status']}  Level: {tpl['level'] or ''}  "
+                    f"Total: {tpl['total_count']}"
+                )
+            )
+            console.print(
+                Text(f"First seen: {tpl['first_seen']}  Last seen: {tpl['last_seen']}")
+            )
+
+            samples = store.get_samples(template_id, limit=3)
+            sample_table = Table(title="Samples (redacted)")
+            sample_table.add_column("Time")
+            sample_table.add_column("Sample", overflow="fold")
+            for s in samples:
+                sample_table.add_row(
+                    str(s["ts"]), _safe_text(s["raw_line_redacted"], preserve_newlines=True)
+                )
+            console.print(sample_table)
+
+            since_24h = datetime.now(timezone.utc) - timedelta(hours=24)
+            hourly = store.hourly_counts(template_id, since=since_24h)
+            hourly_table = Table(title="Hourly Counts (last 24h)")
+            hourly_table.add_column("Hour")
+            hourly_table.add_column("Count", justify="right")
+            for hour_iso, count in hourly:
+                hourly_table.add_row(hour_iso, str(count))
+            console.print(hourly_table)
+
+            alerts = store.get_alerts(template_id=template_id, limit=50)
+            alert_table = Table(title="Alert History")
+            alert_table.add_column("Type")
+            alert_table.add_column("Time")
+            for a in alerts:
+                alert_table.add_row(str(a["type"]), str(a["sent_at"]))
+            console.print(alert_table)
+            return
+
+        status_val = status_filter.value if status_filter is not None else None
+        rows = store.report_templates(since=since_dt, status=status_val, limit=top)
+        table = Table(title="Templates Report")
+        table.add_column("ID", justify="right")
+        table.add_column("Count", justify="right")
+        table.add_column("Level")
+        table.add_column("Status")
+        table.add_column("Last Seen")
+        table.add_column("Template", overflow="fold")
+        for row in rows:
+            table.add_row(
+                str(row["id"]),
+                str(row["window_count"]),
+                str(row["level"] or ""),
+                str(row["status"]),
+                str(row["last_seen"]),
+                _safe_text(row["template"]),
+            )
+        console.print(table)
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc).lower():
+            typer.echo("Database busy, try again in a moment")
+        else:
+            typer.echo(f"Database error: {exc}")
+        raise typer.Exit(code=1)
+    finally:
+        store.close()
+
+
+@app.command()
+def status(
+    config: Path | None = typer.Option(
+        None, "--config", help="Path to YAML configuration file."
+    ),
+) -> None:
+    """Show running state and recent alerts."""
+    console = _make_console()
+    store, db_path = _open_store_or_exit(config, read_only=True)
+    try:
+        stats = store.summary_stats()
+        size_bytes = db_path.stat().st_size if db_path.exists() else 0
+        lock_data = _read_lock(_lock_path_for(db_path))
+        now_utc = datetime.now(timezone.utc)
+        if _is_lock_alive(lock_data, now_utc):
+            watcher_text = (
+                f"running (pid {lock_data['pid']}, "  # type: ignore[index]
+                f"file {lock_data['file']}, "  # type: ignore[index]
+                f"since {lock_data['started_at']})"  # type: ignore[index]
+            )
+        else:
+            watcher_text = "not running"
+
+        console.print(Text(f"DB: {db_path} ({size_bytes} bytes)"))
+        console.print(
+            Text(
+                f"Templates: {stats['template_count']}  "
+                f"Total events: {stats['total_events']}  "
+                f"Newest: {stats['newest_last_seen'] or '-'}"
+            )
+        )
+        console.print(_safe_text(f"Watcher: {watcher_text}"))
+
+        alert_table = Table(title="Last 5 Alerts")
+        alert_table.add_column("Type")
+        alert_table.add_column("Template", overflow="fold")
+        alert_table.add_column("Time")
+        for a in store.get_alerts(limit=5):
+            alert_table.add_row(
+                str(a["type"]),
+                _safe_text(a["template"] or "-"),
+                str(a["sent_at"]),
+            )
+        console.print(alert_table)
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc).lower():
+            typer.echo("Database busy, try again in a moment")
+        else:
+            typer.echo(f"Database error: {exc}")
+        raise typer.Exit(code=1)
+    finally:
+        store.close()
+
+
+@app.command()
+def mute(
+    template_id: int = typer.Argument(..., help="Template ID to mute or unmute."),
+    undo: bool = typer.Option(False, "--undo", help="Unmute and set status back to known."),
+    config: Path | None = typer.Option(
+        None, "--config", help="Path to YAML configuration file."
+    ),
+) -> None:
+    """Mute (or unmute with --undo) alerts for a template."""
+    target_status = "known" if undo else "muted"
+    store, _ = _open_store_or_exit(config, read_only=False)
+    try:
+        store.set_status(template_id, target_status)
+        store.commit()
+        typer.echo(f"Template {template_id} set to {target_status}")
+    except KeyError:
+        typer.echo(f"Template {template_id} not found")
+        raise typer.Exit(code=1)
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc).lower():
+            typer.echo("Database busy, try again in a moment")
+        else:
+            typer.echo(f"Database error: {exc}")
+        raise typer.Exit(code=1)
+    finally:
+        store.close()
+
+
+@app.command()
+def ack(
+    template_id: int = typer.Argument(..., help="Template ID to acknowledge."),
+    config: Path | None = typer.Option(
+        None, "--config", help="Path to YAML configuration file."
+    ),
+) -> None:
+    """Acknowledge a template alert (sets status to known unless muted)."""
+    store, _ = _open_store_or_exit(config, read_only=False)
+    try:
+        tpl = store.get_template(template_id)
+        if tpl is None:
+            typer.echo(f"Template {template_id} not found")
+            raise typer.Exit(code=1)
+        if tpl["status"] == "muted":
+            typer.echo(f"{template_id} is muted; use mute --undo first")
+            raise typer.Exit(code=1)
+        store.set_status(template_id, "known")
+        store.commit()
+        typer.echo(f"Template {template_id} acknowledged (known)")
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc).lower():
+            typer.echo("Database busy, try again in a moment")
+        else:
+            typer.echo(f"Database error: {exc}")
+        raise typer.Exit(code=1)
+    finally:
+        store.close()
+
+
+@app.command()
 def run() -> None:
     """Launch a command and watch its output."""
-    typer.echo("not implemented")
-
-
-@app.command()
-def report() -> None:
-    """Show patterns and counts."""
-    typer.echo("not implemented")
-
-
-@app.command()
-def status() -> None:
-    """Show running state and recent alerts."""
-    typer.echo("not implemented")
-
-
-@app.command()
-def mute() -> None:
-    """Mute alerts for a template."""
-    typer.echo("not implemented")
-
-
-@app.command()
-def ack() -> None:
-    """Acknowledge a template alert."""
     typer.echo("not implemented")
 
 

@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
+import threading
 import time
 from typing import Any
 
@@ -20,10 +22,13 @@ import typer
 from logwatch.alerts.bundler import Bundler
 from logwatch.alerts.desktop import ConsoleNotifier, DesktopNotifier
 from logwatch.config import load_config
+from logwatch.explain.redact import redact
+from logwatch.models import LogEvent
 from logwatch.pipeline.detector import Detector
 from logwatch.pipeline.miner import TemplateMiner
 from logwatch.pipeline.multiline import MultilineJoiner
 from logwatch.pipeline.runner import Outcome, Pipeline
+from logwatch.sources.command_wrapper import CommandWrapper
 from logwatch.sources.file_tailer import FileTailer
 from logwatch.store.db import Store
 from logwatch.store.retention import purge_samples
@@ -540,10 +545,191 @@ def ack(
         store.close()
 
 
-@app.command()
-def run() -> None:
-    """Launch a command and watch its output."""
-    typer.echo("not implemented")
+def _try_add_event(store: Store, kind: str, detail: str) -> bool:
+    """Insert an event row if permitted by the DB CHECK constraint; return success."""
+    try:
+        store.add_event(kind, detail)
+        return True
+    except sqlite3.IntegrityError:
+        return False
+
+
+def _feed_raw_line(
+    source_name: str,
+    raw_line: bytes,
+    pipeline: Pipeline,
+    detector: Detector,
+    bundler: Bundler,
+) -> None:
+    """Decode one raw line and feed it through Pipeline, Detector, and Bundler."""
+    text = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+    if "\r" in text:
+        text = text.rsplit("\r", 1)[-1]
+    event = LogEvent(timestamp=None, level=None, message=text, source=source_name)
+    _handle_outcomes(detector, bundler, pipeline.process(event))
+
+
+def run_command_wrapper(
+    args: list[str],
+    config: Path | None = None,
+    no_notify: bool = False,
+    stop_event: threading.Event | None = None,
+    clock: Callable[[], float] | None = None,
+    stdout_buf: Any = None,
+    stderr_buf: Any = None,
+) -> int:
+    """Run ``args`` under logwatch monitoring and return the exit code."""
+    if not args:
+        typer.echo("No command provided. Usage: logwatch run -- <command>", err=True)
+        return 1
+
+    clk = clock or time.monotonic
+    settings = load_config(config)
+    cmd_name = Path(args[0]).name
+    source_name = f"run:{cmd_name}"
+    lock_path = _lock_path_for(settings.db_path)
+    lock_payload = _acquire_watch_lock(lock_path, f"run: {cmd_name}")
+    last_lock_refresh = clk()
+
+    notifier: ConsoleNotifier | DesktopNotifier | None = None
+    wrapper: CommandWrapper | None = None
+    wrapper_closed = False
+    interrupted = False
+
+    try:
+        if no_notify or not settings.notify_enabled:
+            notifier = ConsoleNotifier()
+        else:
+            notifier = DesktopNotifier(
+                timeout_critical=settings.notify_timeout_critical,
+                timeout_medium=settings.notify_timeout_medium,
+                clock=clk,
+            )
+        bundler = Bundler(notifier=notifier, settings=settings, clock=clk)
+
+        with Store(settings.db_path) as store:
+            purge_samples(store, older_than_days=settings.retention_days)
+            miner = TemplateMiner(state_path=settings.state_path)
+            joiner = MultilineJoiner(clock=clk)
+            detector = Detector(store=store, settings=settings)
+            pipeline = Pipeline(
+                store=store,
+                miner=miner,
+                joiner=joiner,
+                settings=settings,
+                clock=clk,
+            )
+
+            try:
+                wrapper = CommandWrapper(
+                    args,
+                    queue_size=settings.run_queue_size,
+                    max_lines_per_second=settings.max_lines_per_second,
+                    stdout_buf=stdout_buf,
+                    stderr_buf=stderr_buf,
+                )
+            except FileNotFoundError as exc:
+                typer.echo(str(exc), err=True)
+                return 127
+
+            redacted_cmd = redact(
+                " ".join(args),
+                extra_patterns=settings.extra_redact_patterns or None,
+            )
+            if not _try_add_event(store, "process_start", redacted_cmd):
+                _try_add_event(store, "restart", redacted_cmd)
+            store.commit()
+
+            try:
+                while True:
+                    if stop_event is not None and stop_event.is_set():
+                        interrupted = True
+                        break
+
+                    item = wrapper.get_item(timeout=settings.poll_interval_seconds)
+                    if item is not None:
+                        _, raw_line, _ = item
+                        _feed_raw_line(source_name, raw_line, pipeline, detector, bundler)
+
+                    _handle_outcomes(detector, bundler, pipeline.tick())
+                    bundler.flush_due()
+
+                    now_mono = clk()
+                    if (now_mono - last_lock_refresh) >= _LOCK_REFRESH_SECONDS:
+                        lock_payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+                        _write_lock_refresh(lock_path, lock_payload)
+                        last_lock_refresh = now_mono
+
+                    if wrapper.poll() is not None and item is None:
+                        break
+            except KeyboardInterrupt:
+                interrupted = True
+
+            if interrupted:
+                try:
+                    wrapper.proc.wait(timeout=5.0)
+                except Exception:
+                    wrapper.terminate_tree(wait_seconds=3.0)
+                wrapper.close()
+                wrapper_closed = True
+                exit_code = 130
+            else:
+                wrapper.wait_readers(timeout=2.0)
+                wrapper_closed = True
+                exit_code = wrapper.poll()
+                if exit_code is None:
+                    exit_code = 0
+
+            for _, raw_line, _ in wrapper.drain_nowait():
+                _feed_raw_line(source_name, raw_line, pipeline, detector, bundler)
+
+            _handle_outcomes(detector, bundler, pipeline.close())
+            bundler.flush()
+            notifier.close()
+
+            stats = wrapper.stats()
+            dropped = stats["queue_full"] + stats["rate_limit"] + stats["low_priority"]
+            if dropped > 0:
+                summary = (
+                    f"logwatch: analyzed {stats['analyzed']} lines, dropped {dropped} "
+                    f"(queue_full {stats['queue_full']}, rate_limit {stats['rate_limit']}, "
+                    f"low_priority {stats['low_priority']})"
+                )
+                print(summary, file=sys.stderr)
+                _try_add_event(store, "flood", summary)
+
+            _try_add_event(store, "process_exit", f"code {exit_code}")
+            store.commit()
+            return int(exit_code)
+    finally:
+        if notifier is not None:
+            notifier.close()
+        if wrapper is not None and not wrapper_closed:
+            wrapper.close()
+        lock_path.unlink(missing_ok=True)
+
+
+@app.command(
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True}
+)
+def run(
+    ctx: typer.Context,
+    config: Path | None = typer.Option(
+        None, "--config", help="Path to YAML configuration file."
+    ),
+    no_notify: bool = typer.Option(
+        False, "--no-notify", help="Print notifications to stdout instead of desktop pop-ups."
+    ),
+) -> None:
+    """Launch a command and watch its output.
+
+    Pass the command after ``--``, e.g. ``logwatch run -- python app.py``.
+    """
+    raw_args = list(ctx.args)
+    if raw_args and raw_args[0] == "--":
+        raw_args = raw_args[1:]
+    code = run_command_wrapper(args=raw_args, config=config, no_notify=no_notify)
+    raise typer.Exit(code=code)
 
 
 @app.command()

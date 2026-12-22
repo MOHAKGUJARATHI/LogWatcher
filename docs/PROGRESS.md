@@ -13,11 +13,13 @@
 - Implemented `Detector` / `Detection` (`src/logwatch/pipeline/detector.py`) with persisted NEW alerts, elapsed-hour baseline SPIKE detection, cooldown, live DB mute checks, and out-of-order filtering, added `Outcome.ts` (`runner.py`) and detector settings (`config.py`), wired console `ALERT` output into `logwatch watch` (`cli.py`), and added tests in `tests/test_detector.py`
 - Implemented non-blocking `DesktopNotifier` / `ConsoleNotifier` (`src/logwatch/alerts/desktop.py`) with daemon worker queue, sanitization, truncation, and rate-limited stderr logging, plus `Bundler` (`src/logwatch/alerts/bundler.py`) with bundling, severity/spike/arrival ordering, rolling-hour rate cap, quiet hours, and bounded held alerts; wired into `logwatch watch` with `--no-notify`, added `scripts/try_popup.py`, and added tests in `tests/test_alerts.py` (plyer toasts verified manually on Windows)
 - Implemented `Store.open_existing(read_only=...)` and read-only report/status helpers (`src/logwatch/store/db.py`), atomic `watch.lock.json` single-watcher guard, and CLI commands `report`, `status`, `mute`, `ack` with terminal control-char stripping and Rich `Text` escaping (`src/logwatch/cli.py`), plus tests in `tests/test_commands.py`
+- Implemented `CommandWrapper` (`src/logwatch/sources/command_wrapper.py`) with chunked byte-exact passthrough, 64 KiB capped analysis line splitter, token-bucket + 50%-queue flood protection, process-tree termination via `psutil`, and bounded reader join; added `run` settings (`config.py`) and `logwatch run -- <cmd>` (`cli.py`), plus tests in `tests/test_run_wrapper.py`
 
 ## Next
 
-- Week 2: silence detection, `sources/command_wrapper.py` (`logwatch run -- <cmd>`), flood protection
+- Week 2: silence detection; Week 3: rule-based knowledge base (top 50 errors), signal extraction, local evidence checks, ranked hypotheses
 
 ## Open issues
 
 - `plyer` toasts cannot be pinned or clicked, so "critical = persistent" from `docs/PLAN.md` is approximated with a longer timeout (`notify_timeout_critical=30`).
+- Piped output means some tools disable colors or buffer output; a TTY is not emulated.

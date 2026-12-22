@@ -38,12 +38,15 @@ def _parse_quiet_hours(spec: str | None) -> tuple[dt_time, dt_time] | None:
     return dt_time(sh, sm), dt_time(eh, em)
 
 
+_KIND_ORDER: dict[str, int] = {"spike": 0, "silence": 1, "new": 2}
+
+
 def _sort_key(item: tuple[int, Detection]) -> tuple[int, int, int]:
-    """Order by severity (critical > medium > low), spike before new, then arrival order."""
+    """Order by severity (critical > medium > low), spike > silence > new, then arrival order."""
     seq, det = item
     return (
         -_SEVERITY_RANK.get(det.severity, 0),
-        0 if det.kind == "spike" else 1,
+        _KIND_ORDER.get(det.kind, 2),
         seq,
     )
 
@@ -146,6 +149,8 @@ class Bundler:
 
         if len(ordered) == 1:
             det = ordered[0][1]
+            if det.kind == "silence":
+                return "Logwatch: logs went quiet", det.template, severity
             title = "Logwatch: error spike" if det.kind == "spike" else "Logwatch: new error"
             return title, _format_detection_line(det), severity
 

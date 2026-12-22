@@ -4,12 +4,18 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 import yaml
+
+
+class ConfigError(Exception):
+    """Raised when configuration cannot be read, parsed, or validated."""
 
 
 class Settings(BaseModel):
     """Validated runtime settings for logwatch."""
+
+    model_config = ConfigDict(extra="forbid")
 
     db_path: str = "%APPDATA%\\logwatch\\logwatch.db"
     level_filter: list[str] = Field(default_factory=lambda: ["WARN", "ERROR", "CRITICAL"])
@@ -32,6 +38,10 @@ class Settings(BaseModel):
     notify_timeout_medium: int = 8
     run_queue_size: int = 10000
     max_lines_per_second: int = 5000
+    silence_enabled: bool = True
+    silence_minutes: float = 10.0
+    silence_min_lines: int = 30
+    silence_active_window_minutes: int = 30
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> "Settings":
@@ -44,16 +54,47 @@ class Settings(BaseModel):
         return self
 
 
+def _load_from_file(config_file: Path) -> Settings:
+    """Read, parse, and validate settings from ``config_file``."""
+    if not config_file.is_file():
+        raise ConfigError(f"Config file not found: {config_file}")
+
+    try:
+        raw_text = config_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        raise ConfigError(f"Cannot read config file {config_file}: {reason}") from exc
+
+    try:
+        parsed = yaml.safe_load(raw_text)
+    except yaml.YAMLError as exc:
+        reason = str(exc).splitlines()[0] if str(exc) else "parse error"
+        raise ConfigError(f"Invalid YAML in {config_file}: {reason}") from exc
+
+    if parsed is None:
+        raw_data: dict[str, object] = {}
+    elif isinstance(parsed, dict):
+        raw_data = parsed
+    else:
+        raise ConfigError(f"Invalid config {config_file}: top level must be a mapping")
+
+    try:
+        return Settings.model_validate(raw_data)
+    except ValidationError as exc:
+        parts: list[str] = []
+        for err in exc.errors()[:3]:
+            loc = ".".join(str(p) for p in err.get("loc", ())) or "<root>"
+            parts.append(f"{loc}: {err.get('msg', 'invalid value')}")
+        raise ConfigError(f"Invalid config {config_file}: {'; '.join(parts)}") from exc
+
+
 def load_config(path: str | Path | None = None) -> Settings:
     """Load settings from YAML at ``path`` or ``./config.yaml`` if present, else defaults."""
     if path is not None:
-        config_file = Path(os.path.expandvars(str(path)))
-        raw_data = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
-        return Settings.model_validate(raw_data)
+        return _load_from_file(Path(os.path.expandvars(str(path))))
 
     default_file = Path("config.yaml")
     if default_file.is_file():
-        raw_data = yaml.safe_load(default_file.read_text(encoding="utf-8")) or {}
-        return Settings.model_validate(raw_data)
+        return _load_from_file(default_file)
 
     return Settings()

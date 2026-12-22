@@ -40,7 +40,9 @@ def _flush_target(target: Any) -> None:
         flush()
 
 
-def terminate_process_tree(pid: int, wait_seconds: float = 3.0) -> None:
+def terminate_process_tree(
+    pid: int, wait_seconds: float = 3.0, kill_wait_seconds: float = 1.0
+) -> None:
     """Terminate ``pid`` and all recursive children, killing survivors after ``wait_seconds``."""
     try:
         parent = psutil.Process(pid)
@@ -66,7 +68,7 @@ def terminate_process_tree(pid: int, wait_seconds: float = 3.0) -> None:
         except psutil.Error:
             pass
     if alive:
-        psutil.wait_procs(alive, timeout=1.0)
+        psutil.wait_procs(alive, timeout=kill_wait_seconds)
 
 
 class CommandWrapper(Source):
@@ -83,6 +85,7 @@ class CommandWrapper(Source):
         max_lines_per_second: int = 5000,
         stdout_buf: BinaryIO | Any = None,
         stderr_buf: BinaryIO | Any = None,
+        reader_join_timeout: float = 2.0,
     ) -> None:
         """Resolve ``args[0]`` and spawn the child command with piped stdout/stderr."""
         if not args:
@@ -94,6 +97,7 @@ class CommandWrapper(Source):
 
         self.args = list(args)
         self.command_name = os.path.basename(args[0])
+        self._reader_join_timeout = reader_join_timeout
         self._queue_size = max(1, queue_size)
         self._half_queue = self._queue_size // 2
         self._max_lps = float(max(1, max_lines_per_second))
@@ -262,18 +266,25 @@ class CommandWrapper(Source):
         """Return child exit code if terminated, else None."""
         return self.proc.poll()
 
-    def wait_readers(self, timeout: float = 2.0) -> None:
+    def wait_readers(self, timeout: float | None = None) -> None:
         """Wait up to ``timeout`` seconds total for reader threads to finish."""
-        deadline = time.monotonic() + max(0.0, timeout)
+        limit = self._reader_join_timeout if timeout is None else timeout
+        deadline = time.monotonic() + max(0.0, limit)
         for thread in self._readers:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             thread.join(timeout=remaining)
 
-    def terminate_tree(self, wait_seconds: float = 3.0) -> None:
+    def terminate_tree(
+        self, wait_seconds: float = 3.0, kill_wait_seconds: float = 1.0
+    ) -> None:
         """Terminate the child process and all descendants, killing survivors."""
-        terminate_process_tree(self.proc.pid, wait_seconds=wait_seconds)
+        terminate_process_tree(
+            self.proc.pid,
+            wait_seconds=wait_seconds,
+            kill_wait_seconds=kill_wait_seconds,
+        )
 
     def stats(self) -> dict[str, int]:
         """Return snapshot of analysis and drop counters."""
@@ -298,7 +309,7 @@ class CommandWrapper(Source):
                 continue
             if self.proc.poll() is not None:
                 break
-        self.wait_readers(timeout=2.0)
+        self.wait_readers(timeout=self._reader_join_timeout)
         for _, raw_line, _ in self.drain_nowait():
             text = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
             yield LogEvent(timestamp=None, level=None, message=text, source=source_name)
@@ -306,4 +317,4 @@ class CommandWrapper(Source):
     def close(self) -> None:
         """Signal readers to stop and join briefly."""
         self._stop_event.set()
-        self.wait_readers(timeout=2.0)
+        self.wait_readers(timeout=self._reader_join_timeout)

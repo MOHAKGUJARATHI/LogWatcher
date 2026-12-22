@@ -104,6 +104,44 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._init_db()
 
+    @classmethod
+    def open_existing(
+        cls,
+        path: str | Path,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        read_only: bool = False,
+    ) -> "Store":
+        """Open an existing SQLite DB without creating it or changing schema.
+
+        Raises ``FileNotFoundError`` if the database file does not exist, and
+        ``RuntimeError`` if ``PRAGMA user_version`` is not 1.
+        """
+        db_path = Path(os.path.expandvars(str(path)))
+        if not db_path.is_file():
+            raise FileNotFoundError(f"Database not found: {db_path}")
+
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            version = int(conn.execute("PRAGMA user_version;").fetchone()[0])
+            if version != 1:
+                raise RuntimeError("Database was created by a different version")
+            if read_only:
+                conn.execute("PRAGMA query_only=ON;")
+            else:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+        except Exception:
+            conn.close()
+            raise
+
+        instance = cls.__new__(cls)
+        instance.path = db_path
+        instance._clock = clock
+        instance._conn = conn
+        return instance
+
     def _init_db(self) -> None:
         """Configure PRAGMAs, verify schema version, and create tables/indexes."""
         self._conn.execute("PRAGMA journal_mode=WAL;")
@@ -230,6 +268,137 @@ class Store:
             (limit,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def report_templates(
+        self,
+        since: datetime | None = None,
+        status: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Return template summaries filtered by optional ``since`` hour window and ``status``."""
+        if status is not None and status not in _VALID_STATUSES:
+            raise ValueError(f"Invalid status: {status!r}")
+
+        if since is None:
+            if status is not None:
+                rows = self._conn.execute(
+                    """
+                    SELECT id, template, first_seen, last_seen, total_count AS window_count, level, status
+                    FROM templates
+                    WHERE status = ?
+                    ORDER BY total_count DESC, id ASC
+                    LIMIT ?
+                    """,
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT id, template, first_seen, last_seen, total_count AS window_count, level, status
+                    FROM templates
+                    ORDER BY total_count DESC, id ASC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            return [dict(row) for row in rows]
+
+        since_hour = (
+            self._to_utc(since)
+            .replace(minute=0, second=0, microsecond=0)
+            .isoformat()
+        )
+        if status is not None:
+            rows = self._conn.execute(
+                """
+                SELECT t.id, t.template, t.first_seen, t.last_seen,
+                       SUM(h.count) AS window_count, t.level, t.status
+                FROM templates t
+                JOIN hourly_counts h ON h.template_id = t.id
+                WHERE h.hour >= ? AND t.status = ?
+                GROUP BY t.id
+                HAVING SUM(h.count) > 0
+                ORDER BY window_count DESC, t.id ASC
+                LIMIT ?
+                """,
+                (since_hour, status, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT t.id, t.template, t.first_seen, t.last_seen,
+                       SUM(h.count) AS window_count, t.level, t.status
+                FROM templates t
+                JOIN hourly_counts h ON h.template_id = t.id
+                WHERE h.hour >= ?
+                GROUP BY t.id
+                HAVING SUM(h.count) > 0
+                ORDER BY window_count DESC, t.id ASC
+                LIMIT ?
+                """,
+                (since_hour, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_samples(
+        self, template_id: int, limit: int = 3
+    ) -> list[dict[str, Any]]:
+        """Return up to ``limit`` redacted sample rows for ``template_id``."""
+        rows = self._conn.execute(
+            """
+            SELECT id, template_id, raw_line_redacted, ts
+            FROM samples
+            WHERE template_id = ?
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (template_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_alerts(
+        self, template_id: int | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Return recent alerts, optionally filtered to a single ``template_id``."""
+        if template_id is not None:
+            rows = self._conn.execute(
+                """
+                SELECT id, template_id, type, sent_at
+                FROM alerts
+                WHERE template_id = ?
+                ORDER BY sent_at DESC, id DESC
+                LIMIT ?
+                """,
+                (template_id, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT a.id, a.template_id, a.type, a.sent_at, t.template
+                FROM alerts a
+                LEFT JOIN templates t ON t.id = a.template_id
+                ORDER BY a.sent_at DESC, a.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def summary_stats(self) -> dict[str, Any]:
+        """Return aggregate template count, total events, and newest ``last_seen``."""
+        row = self._conn.execute(
+            """
+            SELECT COUNT(*) AS template_count,
+                   COALESCE(SUM(total_count), 0) AS total_events,
+                   MAX(last_seen) AS newest_last_seen
+            FROM templates
+            """
+        ).fetchone()
+        return {
+            "template_count": int(row["template_count"]),
+            "total_events": int(row["total_events"]),
+            "newest_last_seen": row["newest_last_seen"],
+        }
 
     def hourly_counts(
         self, template_id: int, since: datetime

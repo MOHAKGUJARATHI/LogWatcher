@@ -12,10 +12,11 @@
 - Implemented `Settings` / `load_config` (`src/logwatch/config.py`), `Pipeline` / `Outcome` (`src/logwatch/pipeline/runner.py`) with level filtering, redaction-before-mining, atomic state+commit, error rate-limiting, and hourly retention, `logwatch watch` (`src/logwatch/cli.py`), and `scripts/generate_noisy_logs.py`, plus tests in `tests/test_pipeline.py` and `tests/test_watch_e2e.py`
 - Implemented `Detector` / `Detection` (`src/logwatch/pipeline/detector.py`) with persisted NEW alerts, elapsed-hour baseline SPIKE detection, cooldown, live DB mute checks, and out-of-order filtering, added `Outcome.ts` (`runner.py`) and detector settings (`config.py`), wired console `ALERT` output into `logwatch watch` (`cli.py`), and added tests in `tests/test_detector.py`
 - Implemented non-blocking `DesktopNotifier` / `ConsoleNotifier` (`src/logwatch/alerts/desktop.py`) with daemon worker queue, sanitization, truncation, and rate-limited stderr logging, plus `Bundler` (`src/logwatch/alerts/bundler.py`) with bundling, severity/spike/arrival ordering, rolling-hour rate cap, quiet hours, and bounded held alerts; wired into `logwatch watch` with `--no-notify`, added `scripts/try_popup.py`, and added tests in `tests/test_alerts.py` (plyer toasts verified manually on Windows)
+- Implemented `Store.open_existing(read_only=...)` and read-only report/status helpers (`src/logwatch/store/db.py`), atomic `watch.lock.json` single-watcher guard, and CLI commands `report`, `status`, `mute`, `ack` with terminal control-char stripping and Rich `Text` escaping (`src/logwatch/cli.py`), plus tests in `tests/test_commands.py`
 
 ## Next
 
-- Week 2: silence detection, `sources/command_wrapper.py` (`logwatch run -- <cmd>`), `report` / `status` / `mute` / `ack` CLI commands
+- Week 2: silence detection, `sources/command_wrapper.py` (`logwatch run -- <cmd>`), flood protection
 
 ## Open issues
 

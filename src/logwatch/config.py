@@ -30,6 +30,8 @@ class Settings(BaseModel):
     quiet_hours: str | None = None
     notify_timeout_critical: int = 30
     notify_timeout_medium: int = 8
+    run_queue_size: int = 10000
+    max_lines_per_second: int = 5000
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> "Settings":

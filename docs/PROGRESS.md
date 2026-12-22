@@ -14,10 +14,11 @@
 - Implemented non-blocking `DesktopNotifier` / `ConsoleNotifier` (`src/logwatch/alerts/desktop.py`) with daemon worker queue, sanitization, truncation, and rate-limited stderr logging, plus `Bundler` (`src/logwatch/alerts/bundler.py`) with bundling, severity/spike/arrival ordering, rolling-hour rate cap, quiet hours, and bounded held alerts; wired into `logwatch watch` with `--no-notify`, added `scripts/try_popup.py`, and added tests in `tests/test_alerts.py` (plyer toasts verified manually on Windows)
 - Implemented `Store.open_existing(read_only=...)` and read-only report/status helpers (`src/logwatch/store/db.py`), atomic `watch.lock.json` single-watcher guard, and CLI commands `report`, `status`, `mute`, `ack` with terminal control-char stripping and Rich `Text` escaping (`src/logwatch/cli.py`), plus tests in `tests/test_commands.py`
 - Implemented `CommandWrapper` (`src/logwatch/sources/command_wrapper.py`) with chunked byte-exact passthrough, 64 KiB capped analysis line splitter, token-bucket + 50%-queue flood protection, process-tree termination via `psutil`, and bounded reader join; added `run` settings (`config.py`) and `logwatch run -- <cmd>` (`cli.py`), plus tests in `tests/test_run_wrapper.py`
+- Implemented in-memory `SilenceMonitor` (`src/logwatch/pipeline/silence.py`) with O(1) per-minute ring buffer, suspend/stall grace, silence bundling (`spike > silence > new`), and wiring into `watch` and `run` (`cli.py`), plus tests in `tests/test_silence.py` (**Week 2 complete**)
 
 ## Next
 
-- Week 2: silence detection; Week 3: rule-based knowledge base (top 50 errors), signal extraction, local evidence checks, ranked hypotheses
+- Week 3: rule-based knowledge base (top 50 errors in `knowledge_base/common_errors.yaml`), signal extraction, local evidence checks (`explain/evidence.py`), ranked hypotheses (`explain/rules.py`), ignore rules
 
 ## Open issues
 

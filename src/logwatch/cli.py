@@ -21,13 +21,14 @@ import typer
 
 from logwatch.alerts.bundler import Bundler
 from logwatch.alerts.desktop import ConsoleNotifier, DesktopNotifier
-from logwatch.config import load_config
+from logwatch.config import ConfigError, Settings, load_config
 from logwatch.explain.redact import redact
 from logwatch.models import LogEvent
 from logwatch.pipeline.detector import Detector
 from logwatch.pipeline.miner import TemplateMiner
 from logwatch.pipeline.multiline import MultilineJoiner
 from logwatch.pipeline.runner import Outcome, Pipeline
+from logwatch.pipeline.silence import SilenceMonitor
 from logwatch.sources.command_wrapper import CommandWrapper
 from logwatch.sources.file_tailer import FileTailer
 from logwatch.store.db import Store
@@ -171,9 +172,18 @@ def _acquire_watch_lock(lock_path: Path, watched_file: str) -> dict[str, Any]:
     raise typer.Exit(code=1)
 
 
+def _load_config_or_exit(config: Path | None) -> Settings:
+    """Load configuration or print a one-line error to stderr and exit 1."""
+    try:
+        return load_config(config)
+    except ConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+
+
 def _open_store_or_exit(config: Path | None, read_only: bool) -> tuple[Store, Path]:
     """Load config and open an existing DB, printing concise errors and exiting 1 on failure."""
-    settings = load_config(config)
+    settings = _load_config_or_exit(config)
     db_path = Path(settings.db_path)
     try:
         store = Store.open_existing(db_path, read_only=read_only)
@@ -202,6 +212,13 @@ def _handle_outcomes(
         for det in detector.observe(outcome):
             typer.echo(f"ALERT [{det.severity}] {det.kind} #{det.template_id} {det.template}")
             bundler.submit(det)
+
+
+def _handle_silence(bundler: Bundler, detections: list[Any]) -> None:
+    """Print silence detections and submit them to the bundler."""
+    for det in detections:
+        typer.echo(f"ALERT [{det.severity}] {det.kind} {det.template}")
+        bundler.submit(det)
 
 
 def _print_summary_table(store: Store, console: Console) -> None:
@@ -234,7 +251,7 @@ def run_watch(
     """Tail ``file`` through the logwatch pipeline until interrupted."""
     sleep = sleep_fn or time.sleep
     clk = clock or time.monotonic
-    settings = load_config(config)
+    settings = _load_config_or_exit(config)
     resolved_path = file.resolve()
     source_key = str(resolved_path)
     out_console = console or Console()
@@ -261,6 +278,12 @@ def run_watch(
             miner = TemplateMiner(state_path=settings.state_path)
             joiner = MultilineJoiner(clock=clk)
             detector = Detector(store=store, settings=settings)
+            silence = SilenceMonitor(
+                settings=settings,
+                source_name=file.name,
+                clock=clk,
+                is_alive=lambda: True,
+            )
 
             initial_state = None if from_start else store.load_source_state(source_key)
             tailer = FileTailer(
@@ -284,8 +307,10 @@ def run_watch(
             try:
                 while True:
                     for event in tailer.read_available():
+                        silence.note_line()
                         _handle_outcomes(detector, bundler, pipeline.process(event))
                     _handle_outcomes(detector, bundler, pipeline.tick())
+                    _handle_silence(bundler, silence.check())
                     bundler.flush_due()
                     now_mono = clk()
                     if (now_mono - last_lock_refresh) >= _LOCK_REFRESH_SECONDS:
@@ -577,6 +602,10 @@ def run_command_wrapper(
     clock: Callable[[], float] | None = None,
     stdout_buf: Any = None,
     stderr_buf: Any = None,
+    child_wait_timeout: float = 5.0,
+    terminate_wait_timeout: float = 3.0,
+    kill_wait_timeout: float = 1.0,
+    reader_join_timeout: float = 2.0,
 ) -> int:
     """Run ``args`` under logwatch monitoring and return the exit code."""
     if not args:
@@ -584,7 +613,7 @@ def run_command_wrapper(
         return 1
 
     clk = clock or time.monotonic
-    settings = load_config(config)
+    settings = _load_config_or_exit(config)
     cmd_name = Path(args[0]).name
     source_name = f"run:{cmd_name}"
     lock_path = _lock_path_for(settings.db_path)
@@ -612,6 +641,12 @@ def run_command_wrapper(
             miner = TemplateMiner(state_path=settings.state_path)
             joiner = MultilineJoiner(clock=clk)
             detector = Detector(store=store, settings=settings)
+            silence = SilenceMonitor(
+                settings=settings,
+                source_name=cmd_name,
+                clock=clk,
+                is_alive=lambda: wrapper is not None and wrapper.poll() is None,
+            )
             pipeline = Pipeline(
                 store=store,
                 miner=miner,
@@ -627,6 +662,7 @@ def run_command_wrapper(
                     max_lines_per_second=settings.max_lines_per_second,
                     stdout_buf=stdout_buf,
                     stderr_buf=stderr_buf,
+                    reader_join_timeout=reader_join_timeout,
                 )
             except FileNotFoundError as exc:
                 typer.echo(str(exc), err=True)
@@ -649,9 +685,11 @@ def run_command_wrapper(
                     item = wrapper.get_item(timeout=settings.poll_interval_seconds)
                     if item is not None:
                         _, raw_line, _ = item
+                        silence.note_line()
                         _feed_raw_line(source_name, raw_line, pipeline, detector, bundler)
 
                     _handle_outcomes(detector, bundler, pipeline.tick())
+                    _handle_silence(bundler, silence.check())
                     bundler.flush_due()
 
                     now_mono = clk()
@@ -667,14 +705,17 @@ def run_command_wrapper(
 
             if interrupted:
                 try:
-                    wrapper.proc.wait(timeout=5.0)
+                    wrapper.proc.wait(timeout=child_wait_timeout)
                 except Exception:
-                    wrapper.terminate_tree(wait_seconds=3.0)
+                    wrapper.terminate_tree(
+                        wait_seconds=terminate_wait_timeout,
+                        kill_wait_seconds=kill_wait_timeout,
+                    )
                 wrapper.close()
                 wrapper_closed = True
                 exit_code = 130
             else:
-                wrapper.wait_readers(timeout=2.0)
+                wrapper.wait_readers(timeout=reader_join_timeout)
                 wrapper_closed = True
                 exit_code = wrapper.poll()
                 if exit_code is None:

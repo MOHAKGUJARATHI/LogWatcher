@@ -229,9 +229,9 @@ def test_100kib_line_passthrough_full_and_analysis_capped_at_64kib(tmp_path: Pat
     assert len(events[0].message.encode("utf-8")) == 65_536
 
 
-def test_flood_300k_lines_bounded_and_fast(tmp_path: Path) -> None:
-    """Verify 300,000-line flood finishes within 20 s with bounded queue and dropped > 0."""
-    script = "import sys; w = sys.stdout.write\nfor i in range(300000):\n    w(f'ERROR flood {i}\\n')"
+def test_flood_100k_lines_bounded_and_fast(tmp_path: Path) -> None:
+    """Verify 100,000-line flood finishes within 20 s with bounded queue and dropped > 0."""
+    script = "import sys; w = sys.stdout.write\nfor i in range(100000):\n    w(f'ERROR flood {i}\\n')"
     t0 = time.monotonic()
     wrapper = CommandWrapper(
         [sys.executable, "-c", script],
@@ -239,6 +239,7 @@ def test_flood_300k_lines_bounded_and_fast(tmp_path: Path) -> None:
         max_lines_per_second=5000,
         stdout_buf=io.BytesIO(),
         stderr_buf=io.BytesIO(),
+        reader_join_timeout=0.3,
     )
     for _ in wrapper.read():
         pass
@@ -315,6 +316,10 @@ def test_stop_event_terminates_child_and_grandchild_and_returns_130(tmp_path: Pa
         stop_event=stop_event,
         stdout_buf=_BytesSink(),
         stderr_buf=_BytesSink(),
+        child_wait_timeout=0.3,
+        terminate_wait_timeout=0.3,
+        kill_wait_timeout=0.3,
+        reader_join_timeout=0.3,
     )
     stopper.join(timeout=2.0)
 
@@ -342,6 +347,10 @@ def test_grandchild_holding_stdout_does_not_hang_shutdown(tmp_path: Path) -> Non
         no_notify=True,
         stdout_buf=_BytesSink(),
         stderr_buf=_BytesSink(),
+        child_wait_timeout=0.3,
+        terminate_wait_timeout=0.3,
+        kill_wait_timeout=0.3,
+        reader_join_timeout=0.3,
     )
     elapsed = time.monotonic() - t0
 

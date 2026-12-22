@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 import yaml
@@ -22,6 +23,13 @@ class Settings(BaseModel):
     spike_min_count: int = 20
     spike_cooldown_minutes: int = 30
     baseline_hours: int = 24
+    notify_enabled: bool = True
+    notify_min_severity: Literal["low", "medium", "critical"] = "medium"
+    bundle_window_seconds: float = 5.0
+    max_popups_per_hour: int = 20
+    quiet_hours: str | None = None
+    notify_timeout_critical: int = 30
+    notify_timeout_medium: int = 8
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> "Settings":

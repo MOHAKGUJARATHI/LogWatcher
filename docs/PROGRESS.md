@@ -11,11 +11,12 @@
 - Implemented `redact` (`src/logwatch/explain/redact.py`) with linear `str.find` PEM redaction, key-value secret masking, bearer/JWT/known token masking, credentialed URL/email/IPv4/home-dir username masking, and safe `extra_patterns`, plus tests and adversarial 200k-repeat benchmarks in `tests/test_redact.py`
 - Implemented `Settings` / `load_config` (`src/logwatch/config.py`), `Pipeline` / `Outcome` (`src/logwatch/pipeline/runner.py`) with level filtering, redaction-before-mining, atomic state+commit, error rate-limiting, and hourly retention, `logwatch watch` (`src/logwatch/cli.py`), and `scripts/generate_noisy_logs.py`, plus tests in `tests/test_pipeline.py` and `tests/test_watch_e2e.py`
 - Implemented `Detector` / `Detection` (`src/logwatch/pipeline/detector.py`) with persisted NEW alerts, elapsed-hour baseline SPIKE detection, cooldown, live DB mute checks, and out-of-order filtering, added `Outcome.ts` (`runner.py`) and detector settings (`config.py`), wired console `ALERT` output into `logwatch watch` (`cli.py`), and added tests in `tests/test_detector.py`
+- Implemented non-blocking `DesktopNotifier` / `ConsoleNotifier` (`src/logwatch/alerts/desktop.py`) with daemon worker queue, sanitization, truncation, and rate-limited stderr logging, plus `Bundler` (`src/logwatch/alerts/bundler.py`) with bundling, severity/spike/arrival ordering, rolling-hour rate cap, quiet hours, and bounded held alerts; wired into `logwatch watch` with `--no-notify`, added `scripts/try_popup.py`, and added tests in `tests/test_alerts.py` (plyer toasts verified manually on Windows)
 
 ## Next
 
-- Week 2: `alerts/` (desktop pop-ups with bundling, cool-down, mute/ack), silence detection, `sources/command_wrapper.py` (`logwatch run -- <cmd>`), `report` / `status` / `mute` / `ack` CLI commands
+- Week 2: silence detection, `sources/command_wrapper.py` (`logwatch run -- <cmd>`), `report` / `status` / `mute` / `ack` CLI commands
 
 ## Open issues
 
-- (none)
+- `plyer` toasts cannot be pinned or clicked, so "critical = persistent" from `docs/PLAN.md` is approximated with a longer timeout (`notify_timeout_critical=30`).

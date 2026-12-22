@@ -8,6 +8,8 @@ from rich.console import Console
 from rich.table import Table
 import typer
 
+from logwatch.alerts.bundler import Bundler
+from logwatch.alerts.desktop import ConsoleNotifier, DesktopNotifier
 from logwatch.config import load_config
 from logwatch.pipeline.detector import Detector
 from logwatch.pipeline.miner import TemplateMiner
@@ -20,13 +22,16 @@ from logwatch.store.retention import purge_samples
 app = typer.Typer(help="Local-first log monitoring agent.")
 
 
-def _handle_outcomes(detector: Detector, outcomes: list[Outcome]) -> None:
-    """Print new-template lines and any detector alerts for ``outcomes``."""
+def _handle_outcomes(
+    detector: Detector, bundler: Bundler, outcomes: list[Outcome]
+) -> None:
+    """Print new-template lines, detector alerts, and submit detections to bundler."""
     for outcome in outcomes:
         if outcome.is_new:
             typer.echo(f"NEW #{outcome.cluster_id} {outcome.template}")
         for det in detector.observe(outcome):
             typer.echo(f"ALERT [{det.severity}] {det.kind} #{det.template_id} {det.template}")
+            bundler.submit(det)
 
 
 def _print_summary_table(store: Store, console: Console) -> None:
@@ -51,6 +56,7 @@ def run_watch(
     file: Path,
     from_start: bool = False,
     config: Path | None = None,
+    no_notify: bool = False,
     sleep_fn: Callable[[float], None] | None = None,
     clock: Callable[[], float] | None = None,
     console: Console | None = None,
@@ -62,6 +68,16 @@ def run_watch(
     resolved_path = file.resolve()
     source_key = str(resolved_path)
     out_console = console or Console()
+
+    if no_notify or not settings.notify_enabled:
+        notifier: ConsoleNotifier | DesktopNotifier = ConsoleNotifier()
+    else:
+        notifier = DesktopNotifier(
+            timeout_critical=settings.notify_timeout_critical,
+            timeout_medium=settings.notify_timeout_medium,
+            clock=clk,
+        )
+    bundler = Bundler(notifier=notifier, settings=settings, clock=clk)
 
     with Store(settings.db_path) as store:
         purge_samples(store, older_than_days=settings.retention_days)
@@ -91,14 +107,18 @@ def run_watch(
         try:
             while True:
                 for event in tailer.read_available():
-                    _handle_outcomes(detector, pipeline.process(event))
-                _handle_outcomes(detector, pipeline.tick())
+                    _handle_outcomes(detector, bundler, pipeline.process(event))
+                _handle_outcomes(detector, bundler, pipeline.tick())
+                bundler.flush_due()
                 sleep(settings.poll_interval_seconds)
         except KeyboardInterrupt:
-            _handle_outcomes(detector, pipeline.close())
+            _handle_outcomes(detector, bundler, pipeline.close())
             store.commit()
+            bundler.flush()
+            notifier.close()
             _print_summary_table(store, out_console)
         finally:
+            notifier.close()
             tailer.close()
 
 
@@ -111,9 +131,12 @@ def watch(
     config: Path | None = typer.Option(
         None, "--config", help="Path to YAML configuration file."
     ),
+    no_notify: bool = typer.Option(
+        False, "--no-notify", help="Print notifications to stdout instead of desktop pop-ups."
+    ),
 ) -> None:
     """Tail a log file and track error templates."""
-    run_watch(file=file, from_start=from_start, config=config)
+    run_watch(file=file, from_start=from_start, config=config, no_notify=no_notify)
 
 
 @app.command()

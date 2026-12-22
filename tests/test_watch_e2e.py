@@ -168,6 +168,7 @@ def test_watch_waits_for_missing_file_and_prints_summary_table(
         file=log_file,
         from_start=True,
         config=cfg_file,
+        no_notify=True,
         sleep_fn=fake_sleep,
         clock=clock,
         console=console,
@@ -200,7 +201,7 @@ def test_cli_watch_command_exits_zero_on_ctrl_c(
     monkeypatch.setattr("logwatch.cli.time.sleep", stop_immediately)
     runner = CliRunner()
     result = runner.invoke(
-        app, ["watch", str(log_file), "--from-start", "--config", str(cfg_file)]
+        app, ["watch", str(log_file), "--from-start", "--no-notify", "--config", str(cfg_file)]
     )
     assert result.exit_code == 0
     assert "NEW #1 CLI error <NUM>" in result.output

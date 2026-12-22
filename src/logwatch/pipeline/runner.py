@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import re
 import sys
 import time
@@ -33,6 +34,7 @@ class Outcome:
     template: str
     is_new: bool
     level: str
+    ts: datetime
 
 
 class Pipeline:
@@ -102,11 +104,20 @@ class Pipeline:
                 )
                 signature = build_signature(redacted_msg)
                 mined = self._miner.mine(signature)
+                event_ts = (
+                    (
+                        ev.timestamp.astimezone()
+                        if ev.timestamp.tzinfo is None
+                        else ev.timestamp
+                    ).astimezone(timezone.utc)
+                    if ev.timestamp is not None
+                    else self._store.now_utc()
+                )
                 self._store.record_event(
                     cluster_id=mined.cluster_id,
                     template=mined.template,
                     level=effective_level,
-                    ts=ev.timestamp,
+                    ts=event_ts,
                     sample_line=redacted_msg,
                 )
                 outcomes.append(
@@ -115,6 +126,7 @@ class Pipeline:
                         template=mined.template,
                         is_new=mined.is_new,
                         level=effective_level,
+                        ts=event_ts,
                     )
                 )
             except Exception as exc:

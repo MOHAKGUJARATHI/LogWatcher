@@ -17,6 +17,11 @@ class Settings(BaseModel):
     state_path: str | None = None
     commit_interval_seconds: float = 1.0
     extra_redact_patterns: list[tuple[str, str]] = Field(default_factory=list)
+    spike_window_minutes: int = 5
+    spike_factor: float = 5.0
+    spike_min_count: int = 20
+    spike_cooldown_minutes: int = 30
+    baseline_hours: int = 24
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> "Settings":

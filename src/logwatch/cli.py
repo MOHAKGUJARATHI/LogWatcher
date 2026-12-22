@@ -9,6 +9,7 @@ from rich.table import Table
 import typer
 
 from logwatch.config import load_config
+from logwatch.pipeline.detector import Detector
 from logwatch.pipeline.miner import TemplateMiner
 from logwatch.pipeline.multiline import MultilineJoiner
 from logwatch.pipeline.runner import Outcome, Pipeline
@@ -19,11 +20,13 @@ from logwatch.store.retention import purge_samples
 app = typer.Typer(help="Local-first log monitoring agent.")
 
 
-def _print_new_outcomes(outcomes: list[Outcome]) -> None:
-    """Print one line for each newly discovered template."""
+def _handle_outcomes(detector: Detector, outcomes: list[Outcome]) -> None:
+    """Print new-template lines and any detector alerts for ``outcomes``."""
     for outcome in outcomes:
         if outcome.is_new:
             typer.echo(f"NEW #{outcome.cluster_id} {outcome.template}")
+        for det in detector.observe(outcome):
+            typer.echo(f"ALERT [{det.severity}] {det.kind} #{det.template_id} {det.template}")
 
 
 def _print_summary_table(store: Store, console: Console) -> None:
@@ -64,6 +67,7 @@ def run_watch(
         purge_samples(store, older_than_days=settings.retention_days)
         miner = TemplateMiner(state_path=settings.state_path)
         joiner = MultilineJoiner(clock=clk)
+        detector = Detector(store=store, settings=settings)
 
         initial_state = None if from_start else store.load_source_state(source_key)
         tailer = FileTailer(
@@ -87,11 +91,12 @@ def run_watch(
         try:
             while True:
                 for event in tailer.read_available():
-                    _print_new_outcomes(pipeline.process(event))
-                _print_new_outcomes(pipeline.tick())
+                    _handle_outcomes(detector, pipeline.process(event))
+                _handle_outcomes(detector, pipeline.tick())
                 sleep(settings.poll_interval_seconds)
         except KeyboardInterrupt:
-            _print_new_outcomes(pipeline.close())
+            _handle_outcomes(detector, pipeline.close())
+            store.commit()
             _print_summary_table(store, out_console)
         finally:
             tailer.close()

@@ -15,6 +15,16 @@ from logwatch.explain.signals import Signals
 _MAX_REGEX_LEN = 200
 _MAX_MATCH_TEXT_LEN = 2000
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+ALLOWED_EVIDENCE_CHECKS = frozenset(
+    {
+        "port_listening",
+        "port_in_use",
+        "env_var_set",
+        "disk_free",
+        "memory_pressure",
+        "recent_git_change",
+    }
+)
 
 
 class KnowledgeBaseError(Exception):
@@ -185,6 +195,13 @@ class KnowledgeBase:
                 raise KnowledgeBaseError(
                     f"Rule '{entry_id}': at least one of match, exceptions, http_status, or errno is required"
                 )
+
+            for cause in entry.causes:
+                for check_id in cause.evidence_checks:
+                    if check_id not in ALLOWED_EVIDENCE_CHECKS:
+                        raise KnowledgeBaseError(
+                            f"Rule '{entry_id}': unknown evidence check '{check_id}'"
+                        )
 
             if entry.match is not None:
                 compiled[entry.id] = _validate_and_compile_regex(entry.id, entry.match)

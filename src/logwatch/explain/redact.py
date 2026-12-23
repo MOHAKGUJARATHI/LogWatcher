@@ -126,6 +126,14 @@ def _replace_kv_secret(match: re.Match[str]) -> str:
     return f"{prefix}<REDACTED:secret>"
 
 
+def _replace_ipv4(match: re.Match[str]) -> str:
+    """Redact IPv4 addresses except loopback (127.0.0.0/8) and 0.0.0.0."""
+    addr = match.group(0)
+    if addr == "0.0.0.0" or addr.startswith("127."):
+        return addr
+    return "<REDACTED:ip>"
+
+
 @lru_cache(maxsize=128)
 def _compile_extra_pattern(pattern: str) -> re.Pattern[str] | None:
     """Compile an extra redaction regex, returning None if invalid or empty-matching."""
@@ -153,7 +161,7 @@ def redact(
         out = _CRED_URL_RE.sub(r"\1<REDACTED:credentials>\3", out)
     if "@" in out:
         out = _EMAIL_RE.sub("<REDACTED:email>", out)
-    out = _IPV4_RE.sub("<REDACTED:ip>", out)
+    out = _IPV4_RE.sub(_replace_ipv4, out)
     out = _WIN_HOME_RE.sub(r"\1<USER>\3", out)
     out = _UNIX_HOME_RE.sub(r"\1<USER>\3", out)
 

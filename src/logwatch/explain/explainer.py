@@ -1,12 +1,14 @@
-"""Rule-based explanation builder with optional DB caching."""
+"""Rule-based explanation builder with optional DB caching and evidence checks."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 import hashlib
 import json
 from typing import Any, Literal
 
+from logwatch.explain.evidence import EvidenceContext, EvidenceRunner
 from logwatch.explain.rules import KnowledgeBase, RuleMatch
-from logwatch.explain.signals import merge_signals
+from logwatch.explain.signals import Signals, merge_signals
 from logwatch.pipeline.detector import _severity_for_level
 from logwatch.store.db import Store
 
@@ -14,8 +16,10 @@ EXPLANATION_SCHEMA_VERSION = 2
 MAX_RULE_ONLY_CONFIDENCE: Literal["low", "medium", "high"] = "medium"
 
 _CONFIDENCE_RANK: dict[str, int] = {"low": 0, "medium": 1, "high": 2}
+_LIKELIHOOD_ORDER: list[str] = ["low", "medium", "high"]
 _LIKELIHOOD_RANK: dict[str, int] = {"high": 0, "medium": 1, "low": 2}
 _ENV_NOT_CHECKED = "Whether the cause is in your environment (not checked yet)"
+_PROJECT_ROOT_SKIPPED = "Checks needing a project folder were skipped (set project_root)"
 _MAX_HYPOTHESES = 5
 _MAX_MATCHED_RULES = 5
 
@@ -33,11 +37,12 @@ class Explanation:
     kb_version: str
     signals: list[str] = field(default_factory=list)
     schema_version: int = EXPLANATION_SCHEMA_VERSION
+    evidence_checked_at: str | None = None
     template_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize explanation to a JSON-compatible dictionary."""
-        return {
+        data: dict[str, Any] = {
             "schema_version": self.schema_version,
             "template_id": self.template_id,
             "severity": self.severity,
@@ -48,6 +53,9 @@ class Explanation:
             "kb_version": self.kb_version,
             "signals": self.signals,
         }
+        if self.evidence_checked_at is not None:
+            data["evidence_checked_at"] = self.evidence_checked_at
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Explanation":
@@ -62,27 +70,73 @@ class Explanation:
             kb_version=str(data["kb_version"]),
             signals=list(data.get("signals", [])),
             schema_version=int(data["schema_version"]),
+            evidence_checked_at=data.get("evidence_checked_at"),
             template_hash=str(data.get("template_hash", "")),
         )
 
 
-def _confidence_for(matches: list[RuleMatch]) -> Literal["low", "medium", "high"]:
-    """Compute confidence from top rule specificity, capped at ``MAX_RULE_ONLY_CONFIDENCE``."""
+def _shift_likelihood(level: str, delta: int) -> str:
+    """Shift likelihood up (+1) or down (-1) clamped within low..high."""
+    idx = _LIKELIHOOD_ORDER.index(level) if level in _LIKELIHOOD_ORDER else 1
+    new_idx = max(0, min(len(_LIKELIHOOD_ORDER) - 1, idx + delta))
+    return _LIKELIHOOD_ORDER[new_idx]
+
+
+def _confidence_for(
+    matches: list[RuleMatch], top_hypothesis_supported: bool = False
+) -> Literal["low", "medium", "high"]:
+    """Compute confidence; ``high`` requires specificity >= 2 AND top hypothesis supported."""
     if not matches:
         return "low"
-    raw: Literal["low", "medium", "high"] = "medium" if matches[0].specificity >= 2 else "low"
+    top_spec = matches[0].specificity
+    if top_spec >= 2 and top_hypothesis_supported:
+        return "high"
+    raw: Literal["low", "medium", "high"] = "medium" if top_spec >= 2 else "low"
     if _CONFIDENCE_RANK[raw] > _CONFIDENCE_RANK[MAX_RULE_ONLY_CONFIDENCE]:
         return MAX_RULE_ONLY_CONFIDENCE
     return raw
 
 
-def _build_hypotheses(matches: list[RuleMatch]) -> list[dict[str, Any]]:
-    """Build up to 5 deduplicated, ranked hypotheses from the top 2 rule matches."""
-    candidates: list[tuple[tuple[int, int, int], dict[str, Any]]] = []
+def _build_hypotheses(
+    matches: list[RuleMatch],
+    evidence: EvidenceRunner | None,
+    context: EvidenceContext | None,
+) -> tuple[list[dict[str, Any]], list[str], bool, bool]:
+    """Build ranked hypotheses, returning ``(hypotheses, unknowns, had_real_check, top_supported)``."""
+    candidates: list[tuple[tuple[int, int, int], dict[str, Any], bool]] = []
+    unknowns: list[str] = []
+    had_real_check = False
+
+    if evidence is not None:
+        evidence.reset_budget()
+
     for match in matches[:2]:
         for cause in match.causes:
+            likelihood = cause.likelihood
+            ev_list: list[str] = []
+            supported = False
+
+            if evidence is not None and context is not None:
+                for check_id in cause.evidence_checks:
+                    res = evidence.run(check_id, context)
+                    if res.status == "supports":
+                        ev_list.append(res.text)
+                        likelihood = _shift_likelihood(likelihood, +1)
+                        had_real_check = True
+                        supported = True
+                    elif res.status == "contradicts":
+                        ev_list.append(f"Contradicted: {res.text}")
+                        likelihood = _shift_likelihood(likelihood, -1)
+                        had_real_check = True
+                    elif res.status == "neutral":
+                        ev_list.append(res.text)
+                        had_real_check = True
+                    else:
+                        if res.text not in unknowns:
+                            unknowns.append(res.text)
+
             sort_key = (
-                _LIKELIHOOD_RANK.get(cause.likelihood, 2),
+                _LIKELIHOOD_RANK.get(likelihood, 2),
                 -match.specificity,
                 match.file_order,
             )
@@ -91,25 +145,28 @@ def _build_hypotheses(matches: list[RuleMatch]) -> list[dict[str, Any]]:
                     sort_key,
                     {
                         "cause": cause.cause,
-                        "likelihood": cause.likelihood,
-                        "evidence": [],
+                        "likelihood": likelihood,
+                        "evidence": ev_list,
                         "how_to_verify": cause.verify,
                     },
+                    supported,
                 )
             )
 
-    # Sort best likelihood first, then higher specificity, then earlier file order
     candidates.sort(key=lambda item: item[0])
 
     deduped: list[dict[str, Any]] = []
+    deduped_supported: list[bool] = []
     seen_causes: set[str] = set()
-    for _, hyp in candidates:
+    for _, hyp, supported in candidates:
         key = hyp["cause"]
         if key not in seen_causes:
             seen_causes.add(key)
             deduped.append(hyp)
+            deduped_supported.append(supported)
 
-    return deduped[:_MAX_HYPOTHESES]
+    top_supported = deduped_supported[0] if deduped_supported else False
+    return deduped[:_MAX_HYPOTHESES], unknowns, had_real_check, top_supported
 
 
 def explain_template(
@@ -117,11 +174,13 @@ def explain_template(
     kb: KnowledgeBase,
     template_id: int,
     cache: bool = True,
+    evidence: EvidenceRunner | None = None,
 ) -> Explanation | None:
     """Build (or load cached) explanation for ``template_id`` using store data only.
 
-    When ``cache=True``, writes updated JSON via ``store.set_explanation`` without
-    committing (caller commits). When ``cache=False``, never writes to the DB.
+    When ``evidence`` is provided, cache is never read or written because results
+    depend on current machine state. When ``cache=True`` and ``evidence is None``,
+    writes updated JSON via ``store.set_explanation`` without committing.
     """
     tpl = store.get_template(template_id)
     if tpl is None:
@@ -129,8 +188,9 @@ def explain_template(
 
     template_text = str(tpl["template"])
     template_hash = hashlib.sha256(template_text.encode("utf-8")).hexdigest()
+    use_cache = cache and evidence is None
 
-    if cache:
+    if use_cache:
         cached_raw = store.get_explanation(template_id)
         if cached_raw:
             try:
@@ -147,22 +207,47 @@ def explain_template(
 
     sample_rows = store.get_samples(template_id, limit=3)
     sample_texts = [str(r["raw_line_redacted"]) for r in sample_rows]
-    signals = merge_signals(sample_texts, template_text)
+    signals: Signals = merge_signals(sample_texts, template_text)
     matches = kb.match(template_text, sample_texts, signals)
 
     severity = _severity_for_level(str(tpl["level"] or ""))
-    confidence = _confidence_for(matches)
     matched_rules = [
         {"id": m.rule_id, "specificity": m.specificity, "reasons": list(m.reasons)}
         for m in matches[:_MAX_MATCHED_RULES]
     ]
 
+    context: EvidenceContext | None = None
+    evidence_checked_at: str | None = None
+    if evidence is not None:
+        now_utc = store.now_utc()
+        evidence_checked_at = now_utc.isoformat()
+        context = EvidenceContext(
+            template=template_text,
+            samples=sample_texts,
+            signals=signals,
+            first_seen=datetime.fromisoformat(str(tpl["first_seen"])),
+            last_seen=datetime.fromisoformat(str(tpl["last_seen"])),
+            now=now_utc,
+            db_dir=store.path.parent,
+        )
+
     if matches:
-        hypotheses = _build_hypotheses(matches)
-        what_missing = [_ENV_NOT_CHECKED]
+        hypotheses, check_unknowns, had_real_check, top_supported = _build_hypotheses(
+            matches, evidence, context
+        )
+        what_missing: list[str] = []
+        if not had_real_check:
+            what_missing.append(_ENV_NOT_CHECKED)
+        what_missing.extend(check_unknowns)
+        if evidence is not None and evidence.missing_project_root_skipped:
+            if _PROJECT_ROOT_SKIPPED not in what_missing:
+                what_missing.append(_PROJECT_ROOT_SKIPPED)
     else:
         hypotheses = []
+        top_supported = False
         what_missing = ["No known rule for this error", _ENV_NOT_CHECKED]
+
+    confidence = _confidence_for(matches, top_hypothesis_supported=top_supported)
 
     explanation = Explanation(
         template_id=template_id,
@@ -174,10 +259,11 @@ def explain_template(
         kb_version=kb.version,
         signals=signals.as_descriptions(),
         schema_version=EXPLANATION_SCHEMA_VERSION,
+        evidence_checked_at=evidence_checked_at,
         template_hash=template_hash,
     )
 
-    if cache:
+    if use_cache:
         payload = explanation.to_dict()
         payload["template_hash"] = template_hash
         store.set_explanation(template_id, json.dumps(payload))

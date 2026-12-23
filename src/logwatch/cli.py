@@ -379,6 +379,11 @@ def run_watch(
                 store.commit()
                 bundler.flush()
                 notifier.close()
+                if pipeline.ignored > 0:
+                    print(
+                        f"logwatch: ignored {pipeline.ignored} events",
+                        file=sys.stderr,
+                    )
                 _print_summary_table(store, out_console)
     finally:
         if notifier is not None:
@@ -838,6 +843,11 @@ def run_command_wrapper(
 
             _try_add_event(store, "process_exit", f"code {exit_code}")
             store.commit()
+            if pipeline.ignored > 0:
+                print(
+                    f"logwatch: ignored {pipeline.ignored} events",
+                    file=sys.stderr,
+                )
             return int(exit_code)
     finally:
         if notifier is not None:

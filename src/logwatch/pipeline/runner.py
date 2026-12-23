@@ -9,6 +9,7 @@ import time
 
 from logwatch.config import Settings
 from logwatch.explain.redact import redact
+from logwatch.explain.rules import validate_safe_regex
 from logwatch.models import LogEvent
 from logwatch.pipeline.miner import TemplateMiner
 from logwatch.pipeline.multiline import MultilineJoiner
@@ -24,6 +25,7 @@ _EXCEPTION_LINE_RE = re.compile(
 )
 _PURGE_INTERVAL_SECONDS = 3600.0
 _ERROR_LOG_COOLDOWN_SECONDS = 10.0
+_MAX_IGNORE_MATCH_LEN = 2000
 
 
 @dataclass(slots=True)
@@ -58,11 +60,15 @@ class Pipeline:
         self._state_provider = state_provider
 
         self._allowed_levels = {lvl.upper() for lvl in settings.level_filter}
+        self._ignore_regexes = [
+            validate_safe_regex(pat) for pat in settings.ignore_patterns
+        ]
         now = self._clock()
         self._last_commit_time = now
         self._last_purge_time = now
         self._last_error_log_time: float | None = None
         self.errors: int = 0
+        self.ignored: int = 0
 
     def _effective_level(self, event: LogEvent) -> str | None:
         """Return effective level if the event passes the filter, else None."""
@@ -106,6 +112,11 @@ class Pipeline:
                     ev.message,
                     extra_patterns=self._settings.extra_redact_patterns or None,
                 )
+                if self._ignore_regexes:
+                    ignore_haystack = redacted_msg[:_MAX_IGNORE_MATCH_LEN]
+                    if any(rx.search(ignore_haystack) for rx in self._ignore_regexes):
+                        self.ignored += 1
+                        continue
                 signature = build_signature(redacted_msg)
                 mined = self._miner.mine(signature)
                 event_ts = (

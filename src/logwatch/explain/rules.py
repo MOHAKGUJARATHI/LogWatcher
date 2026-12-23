@@ -2,15 +2,19 @@
 
 from dataclasses import dataclass
 import hashlib
+from importlib import resources
 from pathlib import Path
 import re
 import re._parser as _re_parser
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 import yaml
 
 from logwatch.explain.signals import Signals
+
+if TYPE_CHECKING:
+    from logwatch.config import Settings
 
 _MAX_REGEX_LEN = 200
 _MAX_MATCH_TEXT_LEN = 2000
@@ -95,34 +99,36 @@ def _has_nested_unbounded_repeat(nodes: Any, in_unbounded: bool = False) -> bool
     return False
 
 
-def _validate_and_compile_regex(entry_id: str, pattern: str) -> re.Pattern[str]:
+def validate_safe_regex(pattern: str, flags: int = re.IGNORECASE) -> re.Pattern[str]:
     """Validate regex length, compilability, and absence of nested unbounded repeats."""
     if len(pattern) > _MAX_REGEX_LEN:
-        raise KnowledgeBaseError(
-            f"Rule '{entry_id}': regex length {len(pattern)} exceeds {_MAX_REGEX_LEN}"
-        )
+        raise ValueError(f"regex length {len(pattern)} exceeds {_MAX_REGEX_LEN}")
 
     try:
         parsed = _re_parser.parse(pattern)
     except Exception as exc:
-        raise KnowledgeBaseError(f"Rule '{entry_id}': invalid regex ({exc})") from exc
+        raise ValueError(f"invalid regex ({exc})") from exc
 
     try:
         nested = _has_nested_unbounded_repeat(parsed)
     except Exception as exc:
-        raise KnowledgeBaseError(
-            f"Rule '{entry_id}': regex safety check failed ({exc})"
-        ) from exc
+        raise ValueError(f"regex safety check failed ({exc})") from exc
 
     if nested:
-        raise KnowledgeBaseError(
-            f"Rule '{entry_id}': regex contains nested unbounded repeat"
-        )
+        raise ValueError("regex contains nested unbounded repeat")
 
     try:
-        return re.compile(pattern, re.IGNORECASE)
+        return re.compile(pattern, flags)
     except re.error as exc:
-        raise KnowledgeBaseError(f"Rule '{entry_id}': invalid regex ({exc})") from exc
+        raise ValueError(f"invalid regex ({exc})") from exc
+
+
+def _validate_and_compile_regex(entry_id: str, pattern: str) -> re.Pattern[str]:
+    """Validate and compile a KB rule regex, raising ``KnowledgeBaseError`` on failure."""
+    try:
+        return validate_safe_regex(pattern, flags=re.IGNORECASE)
+    except ValueError as exc:
+        raise KnowledgeBaseError(f"Rule '{entry_id}': {exc}") from exc
 
 
 def _exception_matches(signal_exc: str, candidates: list[str]) -> bool:
@@ -134,6 +140,61 @@ def _exception_matches(signal_exc: str, candidates: list[str]) -> bool:
         if sig_lower == c_lower or sig_short == c_lower:
             return True
     return False
+
+
+def _parse_kb_bytes(
+    raw_bytes: bytes, source_label: str, seen_ids: set[str]
+) -> tuple[list[RuleEntry], dict[str, re.Pattern[str]]]:
+    """Parse and validate YAML KB bytes with ``yaml.safe_load`` against ``seen_ids``."""
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+        parsed = yaml.safe_load(raw_text)
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+        reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        raise KnowledgeBaseError(f"Invalid YAML in {source_label}: {reason}") from exc
+
+    if not isinstance(parsed, list):
+        raise KnowledgeBaseError(f"Knowledge base {source_label} must be a YAML list")
+
+    entries: list[RuleEntry] = []
+    compiled: dict[str, re.Pattern[str]] = {}
+
+    for idx, raw_entry in enumerate(parsed):
+        if not isinstance(raw_entry, dict):
+            raise KnowledgeBaseError(f"Rule at index {idx} must be a mapping")
+        entry_id = str(raw_entry.get("id", f"<index {idx}>"))
+        if not _SLUG_RE.match(entry_id):
+            raise KnowledgeBaseError(f"Rule '{entry_id}': invalid slug id")
+        if entry_id in seen_ids:
+            raise KnowledgeBaseError(f"Rule '{entry_id}': duplicate id")
+        seen_ids.add(entry_id)
+
+        try:
+            entry = RuleEntry.model_validate(raw_entry)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            loc = ".".join(str(p) for p in first.get("loc", ())) or "entry"
+            msg = first.get("msg", "invalid value")
+            raise KnowledgeBaseError(f"Rule '{entry_id}': {loc}: {msg}") from exc
+
+        if not (entry.match or entry.exceptions or entry.http_status or entry.errno):
+            raise KnowledgeBaseError(
+                f"Rule '{entry_id}': at least one of match, exceptions, http_status, or errno is required"
+            )
+
+        for cause in entry.causes:
+            for check_id in cause.evidence_checks:
+                if check_id not in ALLOWED_EVIDENCE_CHECKS:
+                    raise KnowledgeBaseError(
+                        f"Rule '{entry_id}': unknown evidence check '{check_id}'"
+                    )
+
+        if entry.match is not None:
+            compiled[entry.id] = _validate_and_compile_regex(entry.id, entry.match)
+
+        entries.append(entry)
+
+    return entries, compiled
 
 
 class KnowledgeBase:
@@ -157,57 +218,11 @@ class KnowledgeBase:
         try:
             raw_bytes = kb_path.read_bytes()
         except OSError as exc:
-            raise KnowledgeBaseError(f"Cannot read knowledge base {kb_path}: {exc}") from exc
+            reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            raise KnowledgeBaseError(f"Cannot read knowledge base {kb_path}: {reason}") from exc
 
         version = hashlib.sha256(raw_bytes).hexdigest()
-        try:
-            raw_text = raw_bytes.decode("utf-8")
-            parsed = yaml.safe_load(raw_text)
-        except (UnicodeDecodeError, yaml.YAMLError) as exc:
-            raise KnowledgeBaseError(f"Invalid YAML in {kb_path}: {exc}") from exc
-
-        if not isinstance(parsed, list):
-            raise KnowledgeBaseError(f"Knowledge base {kb_path} must be a YAML list")
-
-        entries: list[RuleEntry] = []
-        compiled: dict[str, re.Pattern[str]] = {}
-        seen_ids: set[str] = set()
-
-        for idx, raw_entry in enumerate(parsed):
-            if not isinstance(raw_entry, dict):
-                raise KnowledgeBaseError(f"Rule at index {idx} must be a mapping")
-            entry_id = str(raw_entry.get("id", f"<index {idx}>"))
-            if not _SLUG_RE.match(entry_id):
-                raise KnowledgeBaseError(f"Rule '{entry_id}': invalid slug id")
-            if entry_id in seen_ids:
-                raise KnowledgeBaseError(f"Rule '{entry_id}': duplicate id")
-            seen_ids.add(entry_id)
-
-            try:
-                entry = RuleEntry.model_validate(raw_entry)
-            except ValidationError as exc:
-                first = exc.errors()[0]
-                loc = ".".join(str(p) for p in first.get("loc", ())) or "entry"
-                msg = first.get("msg", "invalid value")
-                raise KnowledgeBaseError(f"Rule '{entry_id}': {loc}: {msg}") from exc
-
-            if not (entry.match or entry.exceptions or entry.http_status or entry.errno):
-                raise KnowledgeBaseError(
-                    f"Rule '{entry_id}': at least one of match, exceptions, http_status, or errno is required"
-                )
-
-            for cause in entry.causes:
-                for check_id in cause.evidence_checks:
-                    if check_id not in ALLOWED_EVIDENCE_CHECKS:
-                        raise KnowledgeBaseError(
-                            f"Rule '{entry_id}': unknown evidence check '{check_id}'"
-                        )
-
-            if entry.match is not None:
-                compiled[entry.id] = _validate_and_compile_regex(entry.id, entry.match)
-
-            entries.append(entry)
-
+        entries, compiled = _parse_kb_bytes(raw_bytes, str(kb_path), set())
         return cls(entries=entries, compiled_regexes=compiled, version=version)
 
     def match(
@@ -260,3 +275,47 @@ class KnowledgeBase:
 
         matches.sort(key=lambda r: (-r.specificity, r.file_order))
         return matches
+
+
+def load_default_kb(settings: "Settings") -> KnowledgeBase:
+    """Load the packaged knowledge base and optionally append ``settings.extra_kb_path``."""
+    try:
+        bundled_bytes = (
+            resources.files("logwatch.data")
+            .joinpath("common_errors.yaml")
+            .read_bytes()
+        )
+    except OSError as exc:
+        reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        raise KnowledgeBaseError(
+            f"Cannot read bundled knowledge base: {reason}"
+        ) from exc
+
+    seen_ids: set[str] = set()
+    entries, compiled = _parse_kb_bytes(
+        bundled_bytes, "logwatch.data/common_errors.yaml", seen_ids
+    )
+    hasher = hashlib.sha256(bundled_bytes)
+
+    extra_path_str = settings.extra_kb_path
+    if extra_path_str:
+        extra_path = Path(extra_path_str)
+        try:
+            extra_bytes = extra_path.read_bytes()
+        except OSError as exc:
+            reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            raise KnowledgeBaseError(
+                f"Cannot read extra knowledge base {extra_path}: {reason}"
+            ) from exc
+
+        extra_entries, extra_compiled = _parse_kb_bytes(
+            extra_bytes, str(extra_path), seen_ids
+        )
+        entries.extend(extra_entries)
+        compiled.update(extra_compiled)
+        hasher.update(b"\0")
+        hasher.update(extra_bytes)
+
+    return KnowledgeBase(
+        entries=entries, compiled_regexes=compiled, version=hasher.hexdigest()
+    )

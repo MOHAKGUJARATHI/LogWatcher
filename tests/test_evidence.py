@@ -19,7 +19,7 @@ from logwatch.explain.rules import KnowledgeBase, KnowledgeBaseError
 from logwatch.explain.signals import Signals, extract_signals
 from logwatch.store.db import Store
 
-KB_PATH = Path("knowledge_base/common_errors.yaml")
+KB_PATH = Path("src/logwatch/data/common_errors.yaml")
 
 
 def _ctx(

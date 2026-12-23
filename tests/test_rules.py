@@ -1,4 +1,4 @@
-"""Unit tests for explain.rules and knowledge_base/common_errors.yaml."""
+"""Unit tests for explain.rules and packaged src/logwatch/data/common_errors.yaml."""
 
 from pathlib import Path
 import time
@@ -6,10 +6,16 @@ import time
 import pytest
 import yaml
 
-from logwatch.explain.rules import KnowledgeBase, KnowledgeBaseError
+from logwatch.config import Settings
+from logwatch.explain.rules import (
+    KnowledgeBase,
+    KnowledgeBaseError,
+    load_default_kb,
+    validate_safe_regex,
+)
 from logwatch.explain.signals import extract_signals
 
-KB_PATH = Path("knowledge_base/common_errors.yaml")
+KB_PATH = Path("src/logwatch/data/common_errors.yaml")
 
 
 def _write_kb(tmp_path: Path, data: object) -> Path:
@@ -23,7 +29,7 @@ def _valid_cause() -> list[dict[str, str]]:
 
 
 def test_starter_kb_loads_with_17_entries() -> None:
-    """Verify knowledge_base/common_errors.yaml loads cleanly with 17 entries."""
+    """Verify packaged src/logwatch/data/common_errors.yaml loads cleanly with 17 entries."""
     kb = KnowledgeBase.load(KB_PATH)
     assert len(kb.entries) == 17
     assert len(kb.version) == 64
@@ -175,3 +181,45 @@ def test_match_truncation_keeps_long_input_fast(tmp_path: Path) -> None:
     start = time.perf_counter()
     assert kb.match(big, [big], extract_signals(big)) == []
     assert (time.perf_counter() - start) < 0.5
+
+
+def test_load_default_kb_from_other_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify packaged KB loads via importlib.resources when cwd is tmp_path."""
+    monkeypatch.chdir(tmp_path)
+    kb = load_default_kb(Settings())
+    assert len(kb.entries) == 17
+    assert len(kb.version) == 64
+
+
+def test_load_default_kb_extra_merge_duplicate_and_missing(tmp_path: Path) -> None:
+    """Verify extra_kb_path appends entries, rejects duplicate ids, and fails cleanly if missing."""
+    base_kb = load_default_kb(Settings())
+
+    extra_file = _write_kb(
+        tmp_path,
+        [{"id": "custom_boom", "match": "custom boom", "causes": _valid_cause()}],
+    )
+    merged = load_default_kb(Settings(extra_kb_path=str(extra_file)))
+    assert len(merged.entries) == len(base_kb.entries) + 1
+    assert merged.version != base_kb.version
+    assert merged.entries[-1].id == "custom_boom"
+
+    dup_file = _write_kb(
+        tmp_path,
+        [{"id": base_kb.entries[0].id, "match": "x", "causes": _valid_cause()}],
+    )
+    with pytest.raises(KnowledgeBaseError, match=base_kb.entries[0].id):
+        load_default_kb(Settings(extra_kb_path=str(dup_file)))
+
+    missing = tmp_path / "does_not_exist.yaml"
+    with pytest.raises(KnowledgeBaseError, match="Cannot read extra knowledge base"):
+        load_default_kb(Settings(extra_kb_path=str(missing)))
+
+
+def test_validate_safe_regex_raises_value_error() -> None:
+    """Verify shared safe regex validator rejects nested unbounded repeats."""
+    assert validate_safe_regex(r"error\s+code").search("ERROR code") is not None
+    with pytest.raises(ValueError, match="nested unbounded repeat"):
+        validate_safe_regex(r"(a+)+")

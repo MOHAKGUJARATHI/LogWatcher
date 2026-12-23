@@ -4,8 +4,10 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 import yaml
+
+from logwatch.explain.rules import validate_safe_regex
 
 
 class ConfigError(Exception):
@@ -24,6 +26,7 @@ class Settings(BaseModel):
     state_path: str | None = None
     commit_interval_seconds: float = 1.0
     extra_redact_patterns: list[tuple[str, str]] = Field(default_factory=list)
+    ignore_patterns: list[str] = Field(default_factory=list)
     spike_window_minutes: int = 5
     spike_factor: float = 5.0
     spike_min_count: int = 20
@@ -46,6 +49,17 @@ class Settings(BaseModel):
     extra_kb_path: str | None = None
     evidence_enabled: bool = True
     evidence_timeout_seconds: float = 5.0
+
+    @field_validator("ignore_patterns")
+    @classmethod
+    def _validate_ignore_patterns(cls, patterns: list[str]) -> list[str]:
+        """Validate all ignore regexes for length, syntax, and backtracking safety."""
+        for pat in patterns:
+            try:
+                validate_safe_regex(pat)
+            except ValueError as exc:
+                raise ValueError(f"Invalid ignore pattern {pat!r}: {exc}") from exc
+        return patterns
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> "Settings":

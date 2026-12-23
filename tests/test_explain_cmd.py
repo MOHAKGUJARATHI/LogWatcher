@@ -299,3 +299,57 @@ def test_handle_outcomes_enriches_caches_and_isolates_errors(
         assert len(notifier.calls) == 2
         assert "Possible cause:" not in notifier.calls[-1][1]
 
+
+def test_ignore_patterns_validation_redaction_and_truncation(tmp_path: Path) -> None:
+    """Verify ignore_patterns validate safely, run post-redaction, and stop at 2000 chars."""
+    from logwatch.config import ConfigError, load_config
+    from logwatch.models import LogEvent
+    from logwatch.pipeline.miner import TemplateMiner
+    from logwatch.pipeline.multiline import MultilineJoiner
+    from logwatch.pipeline.runner import Pipeline
+
+    import re
+
+    # Invalid / unsafe regex -> ConfigError naming the pattern
+    for bad_pat in (r"(a+)+", r"[unclosed", "a" * 201):
+        cfg = tmp_path / "bad_ignore.yaml"
+        cfg.write_text(
+            yaml.safe_dump({"ignore_patterns": [bad_pat]}), encoding="utf-8"
+        )
+        with pytest.raises(ConfigError, match=re.escape(bad_pat[:10])):
+            load_config(cfg)
+
+    now = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+    db_path = tmp_path / "ignore.db"
+    settings = Settings(
+        db_path=str(db_path),
+        ignore_patterns=[
+            r"healthcheck ok",
+            r"supersecret99",
+            r"TAIL_MARKER",
+        ],
+    )
+    with Store(db_path, clock=lambda: now) as store:
+        miner = TemplateMiner()
+        joiner = MultilineJoiner(clock=lambda: 0.0)
+        pipeline = Pipeline(store, miner, joiner, settings, clock=lambda: 0.0)
+
+        events = [
+            # Matches ignore pattern -> dropped
+            LogEvent(timestamp=now, level=None, message="ERROR healthcheck ok retry", source="t"),
+            # Raw secret is redacted BEFORE ignore matching -> NOT ignored
+            LogEvent(timestamp=now, level=None, message="ERROR login failed password=supersecret99", source="t"),
+            # Marker only appears past char 2000 -> NOT ignored
+            LogEvent(timestamp=now, level=None, message="ERROR " + ("x" * 2050) + " TAIL_MARKER", source="t"),
+        ]
+        outcomes = []
+        for ev in events:
+            outcomes.extend(pipeline.process(ev))
+        outcomes.extend(pipeline.close())
+
+        assert pipeline.ignored == 1
+        assert len(outcomes) == 2
+        assert len(store.list_templates()) == 2
+        assert miner.mine("healthcheck ok retry").is_new is True
+
+

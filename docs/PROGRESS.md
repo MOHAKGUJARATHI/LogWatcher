@@ -17,10 +17,11 @@
 - Implemented in-memory `SilenceMonitor` (`src/logwatch/pipeline/silence.py`) with O(1) per-minute ring buffer, suspend/stall grace, silence bundling (`spike > silence > new`), and wiring into `watch` and `run` (`cli.py`), plus tests in `tests/test_silence.py` (**Week 2 complete**)
 - Implemented `extract_signals` / `merge_signals` (`src/logwatch/explain/signals.py`), AST-validated `KnowledgeBase` / `RuleMatch` (`src/logwatch/explain/rules.py`), 17-entry `knowledge_base/common_errors.yaml`, `Store.set_explanation` / `get_explanation` (`src/logwatch/store/db.py`), and `Explanation` / `explain_template` (`src/logwatch/explain/explainer.py`), plus tests in `tests/test_signals.py`, `tests/test_rules.py`, and `tests/test_explainer.py`
 - Implemented read-only local `EvidenceRunner` (`src/logwatch/explain/evidence.py`) with local-host port checks, >60m staleness guard, informational-only `env_var_set` (no values, no `.env`/traversal reads), `disk_free`, `memory_pressure`, hardened `recent_git_change` (UTC `Z` argv), and shared time budget; wired into `config.py`, `rules.py`, `common_errors.yaml`, and `explainer.py`, plus tests in `tests/test_evidence.py`
+- Packaged `src/logwatch/data/common_errors.yaml` (`pyproject.toml`, `importlib.resources`, `load_default_kb` with `extra_kb_path`), added `logwatch explain` and `report --id` hint (`cli.py`), added confidence-gated `"Possible cause:"` with suffix-preserving truncation in pop-ups (`bundler.py`, `cli.py`), and added post-redaction 2000-char-bounded `ignore_patterns` (`config.py`, `runner.py`, `cli.py`), plus tests in `tests/test_rules.py`, `tests/test_alerts.py`, and `tests/test_explain_cmd.py`
 
 ## Next
 
-- Week 3: wire `logwatch explain <id>` CLI command, expand KB toward top 50 errors, ignore rules
+- Week 3: expand KB toward top 50 errors, `logwatch doctor`, `logwatch demo`
 
 ## Open issues
 

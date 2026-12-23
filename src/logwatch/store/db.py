@@ -248,6 +248,26 @@ class Store:
         if cur.rowcount == 0:
             raise KeyError(f"Template {template_id} not found")
 
+    def set_explanation(self, template_id: int, explanation_json: str) -> None:
+        """Store ``explanation_json`` for ``template_id`` without committing."""
+        cur = self._conn.execute(
+            "UPDATE templates SET explanation_json = ? WHERE id = ?",
+            (explanation_json, template_id),
+        )
+        if cur.rowcount == 0:
+            raise KeyError(f"Template {template_id} not found")
+
+    def get_explanation(self, template_id: int) -> str | None:
+        """Return stored ``explanation_json`` for ``template_id``, or None if unset."""
+        row = self._conn.execute(
+            "SELECT explanation_json FROM templates WHERE id = ?",
+            (template_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        val = row["explanation_json"]
+        return str(val) if val is not None else None
+
     def get_template(self, template_id: int) -> dict[str, Any] | None:
         """Return template row as a dict, or None if ``template_id`` does not exist."""
         row = self._conn.execute(

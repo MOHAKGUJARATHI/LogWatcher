@@ -33,8 +33,10 @@ store/
 db.py
 retention.py
 explain/
+signals.py # deterministic signal extraction
 rules.py # knowledge base matching
 evidence.py # local checks
+explainer.py # ranked hypotheses + caching
 redact.py
 alerts/
 desktop.py
@@ -89,15 +91,21 @@ logwatch demo replay demo/sample.log
 ## Explanation output (week 3)
 
 {
+"schema_version": 2,
 "template_id": 17,
-"severity": "high",
+"severity": "medium",
 "confidence": "medium",
 "hypotheses": [
-{"cause": "...", "likelihood": "high|medium|low", "evidence": ["..."], "how_to_verify": "..."}
+{"cause": "...", "likelihood": "high|medium|low", "evidence": [], "how_to_verify": "..."}
 ],
-"what_i_could_not_see": ["..."]
+"what_i_could_not_see": ["..."],
+"matched_rules": [
+{"id": "...", "specificity": 2, "reasons": ["..."]}
+],
+"kb_version": "...",
+"signals": ["..."]
 }
-Never state one cause as certain. Never invent evidence.
+Rule matching alone never returns `"high"` confidence (capped at `"medium"`). `hypotheses[].evidence` stays empty until a real evidence check supports that specific cause. Never state one cause as certain. Never invent evidence.
 
 ## Knowledge base entry format (YAML)
 

@@ -1,1 +1,220 @@
-# Common error rules placeholder.
+- id: connection_refused
+  match: "ECONNREFUSED|Connection refused|actively refused"
+  exceptions: ["ConnectionRefusedError", "ConnectException"]
+  errno: ["ECONNREFUSED"]
+  causes:
+    - cause: "Target service is not running or crashed"
+      likelihood: high
+      verify: "Check whether the target process is running and listening on the expected port"
+    - cause: "Service is bound to the wrong interface or port"
+      likelihood: medium
+      verify: "Inspect the target service bind address and configured port"
+    - cause: "Local firewall or security rule is blocking the port"
+      likelihood: low
+      verify: "Check firewall rules for the destination port"
+
+- id: connection_reset
+  match: "ECONNRESET|Connection reset by peer|broken pipe|EPIPE"
+  exceptions: ["ConnectionResetError", "BrokenPipeError"]
+  errno: ["ECONNRESET", "EPIPE"]
+  causes:
+    - cause: "Remote server or proxy closed the connection unexpectedly"
+      likelihood: high
+      verify: "Check upstream server logs around the same timestamp for restarts or crashes"
+    - cause: "Idle keep-alive connection was dropped by a load balancer or NAT"
+      likelihood: medium
+      verify: "Compare client keep-alive settings against upstream idle timeout"
+    - cause: "Client disconnected before the response completed"
+      likelihood: low
+      verify: "Check whether request timeouts or cancellations correlate with this error"
+
+- id: timeout
+  match: "ETIMEDOUT|timed out|read timeout|connect timeout|deadline exceeded"
+  exceptions: ["TimeoutError", "SocketTimeoutException", "ReadTimeout", "ConnectTimeout"]
+  errno: ["ETIMEDOUT"]
+  causes:
+    - cause: "Upstream dependency is slow or overloaded"
+      likelihood: high
+      verify: "Check latency and error rates of the target dependency at the same time"
+    - cause: "Network packet loss or routing issue between hosts"
+      likelihood: medium
+      verify: "Check reachability and round-trip latency to the target host"
+    - cause: "Configured timeout is too tight for the workload"
+      likelihood: low
+      verify: "Compare normal operation duration with the configured timeout threshold"
+
+- id: dns_failure
+  match: "ENOTFOUND|getaddrinfo failed|name or service not known|Temporary failure in name resolution|UnknownHostException"
+  exceptions: ["gaierror", "UnknownHostException"]
+  errno: ["ENOTFOUND"]
+  causes:
+    - cause: "Hostname is misspelled or missing from DNS / hosts file"
+      likelihood: high
+      verify: "Inspect the configured hostname and test DNS lookup with nslookup or Resolve-DnsName"
+    - cause: "DNS resolver is unreachable or overloaded"
+      likelihood: medium
+      verify: "Check network connectivity and configured DNS server health"
+
+- id: module_not_found
+  match: "No module named|cannot find module|ImportError"
+  exceptions: ["ModuleNotFoundError", "ImportError"]
+  causes:
+    - cause: "Dependency is not installed in the active virtual environment"
+      likelihood: high
+      verify: "Check which Python interpreter is running and list installed packages in that environment"
+    - cause: "Import path or working directory does not include the package root"
+      likelihood: medium
+      verify: "Check sys.path and the current working directory used to launch the process"
+    - cause: "Circular import or version mismatch broke module loading"
+      likelihood: low
+      verify: "Inspect the full traceback import chain and installed package version"
+
+- id: none_attribute_error
+  match: "'NoneType' object has no attribute|NullPointerException|Cannot read propert"
+  exceptions: ["AttributeError", "NullPointerException"]
+  causes:
+    - cause: "A lookup, query, or API call returned None/null unexpectedly"
+      likelihood: high
+      verify: "Check the variable assignment immediately before the failing line for missing data"
+    - cause: "Optional config or environment value was unset"
+      likelihood: medium
+      verify: "Verify required configuration keys are present (without printing secret values)"
+
+- id: file_not_found
+  match: "No such file or directory|cannot find the path specified|ENOENT"
+  exceptions: ["FileNotFoundError", "FileNotFoundException"]
+  errno: ["ENOENT"]
+  causes:
+    - cause: "Configured file path does not exist or has a typo"
+      likelihood: high
+      verify: "Check that the referenced file path exists on disk"
+    - cause: "Process is running from an unexpected working directory"
+      likelihood: medium
+      verify: "Compare the process working directory against relative paths in config"
+    - cause: "File was rotated, moved, or deleted before being read"
+      likelihood: low
+      verify: "Check parent directory contents and rotation timestamps"
+
+- id: permission_denied
+  match: "Permission denied|Access is denied|EACCES"
+  exceptions: ["PermissionError", "AccessDeniedException"]
+  errno: ["EACCES"]
+  causes:
+    - cause: "Process user lacks read/write/execute permission on the resource"
+      likelihood: high
+      verify: "Inspect file or directory ACLs/permissions and the user account running the process"
+    - cause: "File is locked by another process (common on Windows)"
+      likelihood: medium
+      verify: "Check whether another process holds the target file open"
+
+- id: address_in_use
+  match: "Address already in use|Only one usage of each socket address|EADDRINUSE"
+  exceptions: ["BindException"]
+  errno: ["EADDRINUSE"]
+  causes:
+    - cause: "Another process or stale server instance is already listening on the port"
+      likelihood: high
+      verify: "List processes listening on the port with netstat or psutil"
+    - cause: "Previous instance socket is still in TIME_WAIT"
+      likelihood: low
+      verify: "Check TCP socket states for the port"
+
+- id: out_of_memory
+  match: "OOMKilled|out of memory|Cannot allocate memory|Java heap space"
+  exceptions: ["MemoryError", "OutOfMemoryError"]
+  causes:
+    - cause: "Memory leak or unbounded buffer/cache growth"
+      likelihood: high
+      verify: "Monitor process RSS trend over time to see if memory grows steadily"
+    - cause: "Host or container memory limit is too small for peak workload"
+      likelihood: medium
+      verify: "Compare peak process memory usage with available RAM or container limit"
+    - cause: "Single oversized input or query loaded entirely into memory"
+      likelihood: low
+      verify: "Check request or batch sizes around the time of the error"
+
+- id: disk_full
+  match: "No space left on device|disk full|ENOSPC"
+  errno: ["ENOSPC"]
+  causes:
+    - cause: "Volume ran out of free disk space (often logs, temp files, or DB files)"
+      likelihood: high
+      verify: "Check free space per drive/mount and inspect largest directories"
+    - cause: "Filesystem ran out of inodes on Unix"
+      likelihood: low
+      verify: "Check inode usage with df -i on Linux/macOS"
+
+- id: too_many_open_files
+  match: "Too many open files|EMFILE"
+  errno: ["EMFILE"]
+  causes:
+    - cause: "File descriptors or sockets are leaking (unclosed handles)"
+      likelihood: high
+      verify: "Inspect open file/socket count for the process over time"
+    - cause: "OS open-file limit (ulimit) is too low for concurrency"
+      likelihood: medium
+      verify: "Check the process open-file limit against active connection count"
+
+- id: http_auth
+  match: "HTTP(?: status)?[ =:]*(?:401|403)|Unauthorized|Forbidden"
+  http_status: [401, 403]
+  causes:
+    - cause: "Credentials or token are missing, expired, or invalid"
+      likelihood: high
+      verify: "Verify auth token/key is configured (check presence only, never print values)"
+    - cause: "Account lacks permission/scope for the requested resource"
+      likelihood: medium
+      verify: "Review the role or scopes granted to the caller identity"
+
+- id: http_rate_limit
+  match: "HTTP(?: status)?[ =:]*429|Too Many Requests|rate limit"
+  http_status: [429]
+  causes:
+    - cause: "Client request burst exceeded upstream quota or rate limit"
+      likelihood: high
+      verify: "Check request volume per minute and any Retry-After response header"
+    - cause: "Missing backoff/retry jitter amplified retries during a blip"
+      likelihood: medium
+      verify: "Inspect retry logic and concurrency limits for the client"
+
+- id: http_5xx_upstream
+  match: "HTTP(?: status)?[ =:]*50[0234]|Bad Gateway|Service Unavailable|Gateway Timeout"
+  http_status: [500, 502, 503, 504]
+  causes:
+    - cause: "Upstream service failed internally or is temporarily unavailable"
+      likelihood: high
+      verify: "Check upstream service health and logs at the matching timestamp"
+    - cause: "Reverse proxy could not reach or timed out waiting for backend"
+      likelihood: medium
+      verify: "Check proxy upstream routing and backend response latency"
+    - cause: "Recent deployment introduced an unhandled backend exception"
+      likelihood: low
+      verify: "Compare error start time against recent deployment or config changes"
+
+- id: db_connection_failure
+  match: "too many connections|remaining connection slots|OperationalError:.*connect|SQLTransientConnectionException|connection pool exhausted"
+  exceptions: ["OperationalError", "SQLTransientConnectionException"]
+  causes:
+    - cause: "Database connection pool is exhausted or connections are leaked"
+      likelihood: high
+      verify: "Check active vs max database connections and pool utilization"
+    - cause: "Database server is down, restarting, or rejecting network access"
+      likelihood: medium
+      verify: "Verify database service status and network reachability to DB port"
+    - cause: "Database credentials or SSL parameters are misconfigured"
+      likelihood: low
+      verify: "Verify DB config keys exist and match expected host/database name (no secret values)"
+
+- id: tls_cert_failed
+  match: "CERTIFICATE_VERIFY_FAILED|certificate verify failed|SSLHandshakeException|self[- ]signed certificate|certificate has expired"
+  exceptions: ["SSLCertVerificationError", "SSLHandshakeException"]
+  causes:
+    - cause: "Server TLS certificate expired or does not match the hostname"
+      likelihood: high
+      verify: "Inspect certificate expiration date and Subject Alternative Names for the endpoint"
+    - cause: "Local CA bundle is missing a corporate proxy or self-signed root CA"
+      likelihood: medium
+      verify: "Check which CA bundle path the runtime uses and whether the root CA is trusted"
+    - cause: "System clock skew caused certificate validity check to fail"
+      likelihood: low
+      verify: "Compare local system UTC time against a known accurate time source"

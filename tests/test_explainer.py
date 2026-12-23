@@ -15,7 +15,7 @@ from logwatch.explain.explainer import (
 from logwatch.explain.rules import KnowledgeBase
 from logwatch.store.db import Store
 
-KB_PATH = Path("knowledge_base/common_errors.yaml")
+KB_PATH = Path("src/logwatch/data/common_errors.yaml")
 
 
 def _write_kb(tmp_path: Path, data: list[dict]) -> Path:

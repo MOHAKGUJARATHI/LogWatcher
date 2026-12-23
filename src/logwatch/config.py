@@ -43,6 +43,7 @@ class Settings(BaseModel):
     silence_min_lines: int = 30
     silence_active_window_minutes: int = 30
     project_root: str | None = None
+    extra_kb_path: str | None = None
     evidence_enabled: bool = True
     evidence_timeout_seconds: float = 5.0
 
@@ -56,6 +57,8 @@ class Settings(BaseModel):
             self.state_path = str(Path(os.path.expandvars(self.state_path)))
         if self.project_root is not None:
             self.project_root = str(Path(os.path.expandvars(self.project_root)))
+        if self.extra_kb_path is not None:
+            self.extra_kb_path = str(Path(os.path.expandvars(self.extra_kb_path)))
         return self
 
 

@@ -26,3 +26,6 @@ logwatch = "logwatch.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"logwatch.data" = ["*.yaml"]

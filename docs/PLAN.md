@@ -14,8 +14,9 @@ logwatch/
 pyproject.toml
 README.md
 config.yaml
-knowledge_base/common_errors.yaml
 src/logwatch/
+data/
+common_errors.yaml
 cli.py # typer commands
 config.py
 models.py # LogEvent, Template

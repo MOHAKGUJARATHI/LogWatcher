@@ -16,10 +16,11 @@
 - Implemented `CommandWrapper` (`src/logwatch/sources/command_wrapper.py`) with chunked byte-exact passthrough, 64 KiB capped analysis line splitter, token-bucket + 50%-queue flood protection, process-tree termination via `psutil`, and bounded reader join; added `run` settings (`config.py`) and `logwatch run -- <cmd>` (`cli.py`), plus tests in `tests/test_run_wrapper.py`
 - Implemented in-memory `SilenceMonitor` (`src/logwatch/pipeline/silence.py`) with O(1) per-minute ring buffer, suspend/stall grace, silence bundling (`spike > silence > new`), and wiring into `watch` and `run` (`cli.py`), plus tests in `tests/test_silence.py` (**Week 2 complete**)
 - Implemented `extract_signals` / `merge_signals` (`src/logwatch/explain/signals.py`), AST-validated `KnowledgeBase` / `RuleMatch` (`src/logwatch/explain/rules.py`), 17-entry `knowledge_base/common_errors.yaml`, `Store.set_explanation` / `get_explanation` (`src/logwatch/store/db.py`), and `Explanation` / `explain_template` (`src/logwatch/explain/explainer.py`), plus tests in `tests/test_signals.py`, `tests/test_rules.py`, and `tests/test_explainer.py`
+- Implemented read-only local `EvidenceRunner` (`src/logwatch/explain/evidence.py`) with local-host port checks, >60m staleness guard, informational-only `env_var_set` (no values, no `.env`/traversal reads), `disk_free`, `memory_pressure`, hardened `recent_git_change` (UTC `Z` argv), and shared time budget; wired into `config.py`, `rules.py`, `common_errors.yaml`, and `explainer.py`, plus tests in `tests/test_evidence.py`
 
 ## Next
 
-- Week 3: local evidence checks (`explain/evidence.py`), wire `explain` CLI / reporting output, expand KB toward top 50 errors, ignore rules
+- Week 3: wire `logwatch explain <id>` CLI command, expand KB toward top 50 errors, ignore rules
 
 ## Open issues
 

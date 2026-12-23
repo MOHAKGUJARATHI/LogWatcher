@@ -42,6 +42,9 @@ class Settings(BaseModel):
     silence_minutes: float = 10.0
     silence_min_lines: int = 30
     silence_active_window_minutes: int = 30
+    project_root: str | None = None
+    evidence_enabled: bool = True
+    evidence_timeout_seconds: float = 5.0
 
     @model_validator(mode="after")
     def _resolve_paths(self) -> "Settings":
@@ -51,6 +54,8 @@ class Settings(BaseModel):
             self.state_path = str(Path(self.db_path).with_name("drain3_state.bin"))
         else:
             self.state_path = str(Path(os.path.expandvars(self.state_path)))
+        if self.project_root is not None:
+            self.project_root = str(Path(os.path.expandvars(self.project_root)))
         return self
 
 

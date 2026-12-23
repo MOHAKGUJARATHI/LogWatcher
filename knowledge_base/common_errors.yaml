@@ -6,6 +6,7 @@
     - cause: "Target service is not running or crashed"
       likelihood: high
       verify: "Check whether the target process is running and listening on the expected port"
+      evidence_checks: ["port_listening"]
     - cause: "Service is bound to the wrong interface or port"
       likelihood: medium
       verify: "Inspect the target service bind address and configured port"
@@ -62,6 +63,7 @@
     - cause: "Dependency is not installed in the active virtual environment"
       likelihood: high
       verify: "Check which Python interpreter is running and list installed packages in that environment"
+      evidence_checks: ["recent_git_change"]
     - cause: "Import path or working directory does not include the package root"
       likelihood: medium
       verify: "Check sys.path and the current working directory used to launch the process"
@@ -76,6 +78,7 @@
     - cause: "A lookup, query, or API call returned None/null unexpectedly"
       likelihood: high
       verify: "Check the variable assignment immediately before the failing line for missing data"
+      evidence_checks: ["recent_git_change"]
     - cause: "Optional config or environment value was unset"
       likelihood: medium
       verify: "Verify required configuration keys are present (without printing secret values)"
@@ -115,6 +118,7 @@
     - cause: "Another process or stale server instance is already listening on the port"
       likelihood: high
       verify: "List processes listening on the port with netstat or psutil"
+      evidence_checks: ["port_in_use"]
     - cause: "Previous instance socket is still in TIME_WAIT"
       likelihood: low
       verify: "Check TCP socket states for the port"
@@ -126,6 +130,7 @@
     - cause: "Memory leak or unbounded buffer/cache growth"
       likelihood: high
       verify: "Monitor process RSS trend over time to see if memory grows steadily"
+      evidence_checks: ["memory_pressure"]
     - cause: "Host or container memory limit is too small for peak workload"
       likelihood: medium
       verify: "Compare peak process memory usage with available RAM or container limit"
@@ -140,6 +145,7 @@
     - cause: "Volume ran out of free disk space (often logs, temp files, or DB files)"
       likelihood: high
       verify: "Check free space per drive/mount and inspect largest directories"
+      evidence_checks: ["disk_free"]
     - cause: "Filesystem ran out of inodes on Unix"
       likelihood: low
       verify: "Check inode usage with df -i on Linux/macOS"
@@ -162,6 +168,7 @@
     - cause: "Credentials or token are missing, expired, or invalid"
       likelihood: high
       verify: "Verify auth token/key is configured (check presence only, never print values)"
+      evidence_checks: ["env_var_set"]
     - cause: "Account lacks permission/scope for the requested resource"
       likelihood: medium
       verify: "Review the role or scopes granted to the caller identity"

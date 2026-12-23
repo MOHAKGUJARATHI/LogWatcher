@@ -33,8 +33,10 @@ store/
 db.py
 retention.py
 explain/
+signals.py # deterministic signal extraction
 rules.py # knowledge base matching
 evidence.py # local checks
+explainer.py # ranked hypotheses + caching
 redact.py
 alerts/
 desktop.py

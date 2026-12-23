@@ -1,1 +1,245 @@
-"""Rule-based knowledge base matcher."""
+"""Rule-based knowledge base loader and matcher."""
+
+from dataclasses import dataclass
+import hashlib
+from pathlib import Path
+import re
+import re._parser as _re_parser
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, ValidationError
+import yaml
+
+from logwatch.explain.signals import Signals
+
+_MAX_REGEX_LEN = 200
+_MAX_MATCH_TEXT_LEN = 2000
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+class KnowledgeBaseError(Exception):
+    """Raised when a knowledge base YAML file fails parsing or validation."""
+
+
+class Cause(BaseModel):
+    """A single candidate cause and read-only verification step."""
+
+    cause: str = Field(min_length=1)
+    likelihood: Literal["high", "medium", "low"]
+    verify: str = Field(min_length=1)
+    evidence_checks: list[str] = Field(default_factory=list)
+
+
+class RuleEntry(BaseModel):
+    """Single validated rule entry from a knowledge base YAML file."""
+
+    id: str = Field(min_length=1)
+    match: str | None = None
+    exceptions: list[str] = Field(default_factory=list)
+    http_status: list[int] = Field(default_factory=list)
+    errno: list[str] = Field(default_factory=list)
+    causes: list[Cause] = Field(min_length=1, max_length=5)
+
+
+@dataclass(slots=True)
+class RuleMatch:
+    """Result for one knowledge base rule matching a template/samples/signals."""
+
+    rule_id: str
+    specificity: int
+    reasons: list[str]
+    causes: list[Cause]
+    file_order: int = 0
+
+
+def _has_nested_unbounded_repeat(nodes: Any, in_unbounded: bool = False) -> bool:
+    """Walk a ``re._parser`` AST and return True if unbounded repeats are nested."""
+    unbounded_ops = (_re_parser.MAX_REPEAT, _re_parser.MIN_REPEAT)
+    for op, av in nodes:
+        if op in unbounded_ops:
+            _min_c, max_c, subpattern = av
+            is_unbounded = max_c == _re_parser.MAXREPEAT
+            if is_unbounded and in_unbounded:
+                return True
+            if _has_nested_unbounded_repeat(
+                subpattern, in_unbounded=(in_unbounded or is_unbounded)
+            ):
+                return True
+        elif op == _re_parser.SUBPATTERN:
+            if _has_nested_unbounded_repeat(av[3], in_unbounded=in_unbounded):
+                return True
+        elif op == _re_parser.BRANCH:
+            for branch in av[1]:
+                if _has_nested_unbounded_repeat(branch, in_unbounded=in_unbounded):
+                    return True
+        elif op in (_re_parser.ASSERT, _re_parser.ASSERT_NOT):
+            if _has_nested_unbounded_repeat(av[1], in_unbounded=in_unbounded):
+                return True
+        elif op == _re_parser.GROUPREF_EXISTS:
+            if _has_nested_unbounded_repeat(av[1], in_unbounded=in_unbounded):
+                return True
+            if av[2] is not None and _has_nested_unbounded_repeat(
+                av[2], in_unbounded=in_unbounded
+            ):
+                return True
+    return False
+
+
+def _validate_and_compile_regex(entry_id: str, pattern: str) -> re.Pattern[str]:
+    """Validate regex length, compilability, and absence of nested unbounded repeats."""
+    if len(pattern) > _MAX_REGEX_LEN:
+        raise KnowledgeBaseError(
+            f"Rule '{entry_id}': regex length {len(pattern)} exceeds {_MAX_REGEX_LEN}"
+        )
+
+    try:
+        parsed = _re_parser.parse(pattern)
+    except Exception as exc:
+        raise KnowledgeBaseError(f"Rule '{entry_id}': invalid regex ({exc})") from exc
+
+    try:
+        nested = _has_nested_unbounded_repeat(parsed)
+    except Exception as exc:
+        raise KnowledgeBaseError(
+            f"Rule '{entry_id}': regex safety check failed ({exc})"
+        ) from exc
+
+    if nested:
+        raise KnowledgeBaseError(
+            f"Rule '{entry_id}': regex contains nested unbounded repeat"
+        )
+
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error as exc:
+        raise KnowledgeBaseError(f"Rule '{entry_id}': invalid regex ({exc})") from exc
+
+
+def _exception_matches(signal_exc: str, candidates: list[str]) -> bool:
+    """Return True if ``signal_exc`` matches any candidate exception name."""
+    sig_lower = signal_exc.lower()
+    sig_short = sig_lower.rsplit(".", 1)[-1]
+    for cand in candidates:
+        c_lower = cand.lower()
+        if sig_lower == c_lower or sig_short == c_lower:
+            return True
+    return False
+
+
+class KnowledgeBase:
+    """Validated collection of precompiled error-matching rules."""
+
+    def __init__(
+        self,
+        entries: list[RuleEntry],
+        compiled_regexes: dict[str, re.Pattern[str]],
+        version: str,
+    ) -> None:
+        """Initialize a knowledge base from validated entries."""
+        self.entries = entries
+        self._compiled = compiled_regexes
+        self.version = version
+
+    @classmethod
+    def load(cls, path: str | Path) -> "KnowledgeBase":
+        """Load, validate, and precompile rules from a YAML file."""
+        kb_path = Path(path)
+        try:
+            raw_bytes = kb_path.read_bytes()
+        except OSError as exc:
+            raise KnowledgeBaseError(f"Cannot read knowledge base {kb_path}: {exc}") from exc
+
+        version = hashlib.sha256(raw_bytes).hexdigest()
+        try:
+            raw_text = raw_bytes.decode("utf-8")
+            parsed = yaml.safe_load(raw_text)
+        except (UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise KnowledgeBaseError(f"Invalid YAML in {kb_path}: {exc}") from exc
+
+        if not isinstance(parsed, list):
+            raise KnowledgeBaseError(f"Knowledge base {kb_path} must be a YAML list")
+
+        entries: list[RuleEntry] = []
+        compiled: dict[str, re.Pattern[str]] = {}
+        seen_ids: set[str] = set()
+
+        for idx, raw_entry in enumerate(parsed):
+            if not isinstance(raw_entry, dict):
+                raise KnowledgeBaseError(f"Rule at index {idx} must be a mapping")
+            entry_id = str(raw_entry.get("id", f"<index {idx}>"))
+            if not _SLUG_RE.match(entry_id):
+                raise KnowledgeBaseError(f"Rule '{entry_id}': invalid slug id")
+            if entry_id in seen_ids:
+                raise KnowledgeBaseError(f"Rule '{entry_id}': duplicate id")
+            seen_ids.add(entry_id)
+
+            try:
+                entry = RuleEntry.model_validate(raw_entry)
+            except ValidationError as exc:
+                first = exc.errors()[0]
+                loc = ".".join(str(p) for p in first.get("loc", ())) or "entry"
+                msg = first.get("msg", "invalid value")
+                raise KnowledgeBaseError(f"Rule '{entry_id}': {loc}: {msg}") from exc
+
+            if not (entry.match or entry.exceptions or entry.http_status or entry.errno):
+                raise KnowledgeBaseError(
+                    f"Rule '{entry_id}': at least one of match, exceptions, http_status, or errno is required"
+                )
+
+            if entry.match is not None:
+                compiled[entry.id] = _validate_and_compile_regex(entry.id, entry.match)
+
+            entries.append(entry)
+
+        return cls(entries=entries, compiled_regexes=compiled, version=version)
+
+    def match(
+        self, template: str, samples: list[str], signals: Signals
+    ) -> list[RuleMatch]:
+        """Match template, redacted samples, and signals against all rules."""
+        haystack = "\n".join([template, *samples])[:_MAX_MATCH_TEXT_LEN]
+        matches: list[RuleMatch] = []
+
+        for order, entry in enumerate(self.entries):
+            reasons: list[str] = []
+
+            regex = self._compiled.get(entry.id)
+            if regex is not None:
+                m = regex.search(haystack)
+                if m is not None:
+                    reasons.append(f"matched text '{m.group(0)}'")
+
+            if (
+                entry.exceptions
+                and signals.exception_class is not None
+                and _exception_matches(signals.exception_class, entry.exceptions)
+            ):
+                reasons.append(f"exception {signals.exception_class}")
+
+            if (
+                entry.http_status
+                and signals.http_status is not None
+                and signals.http_status in entry.http_status
+            ):
+                reasons.append(f"HTTP status {signals.http_status}")
+
+            if (
+                entry.errno
+                and signals.errno_name is not None
+                and signals.errno_name in entry.errno
+            ):
+                reasons.append(f"errno {signals.errno_name}")
+
+            if reasons:
+                matches.append(
+                    RuleMatch(
+                        rule_id=entry.id,
+                        specificity=len(reasons),
+                        reasons=reasons,
+                        causes=list(entry.causes),
+                        file_order=order,
+                    )
+                )
+
+        matches.sort(key=lambda r: (-r.specificity, r.file_order))
+        return matches

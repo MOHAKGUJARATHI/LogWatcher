@@ -47,6 +47,7 @@ _FAKE_SK = "sk-" + ("z" * 24)
         ),
         ("contact alice.bob@example.com now", "contact <REDACTED:email> now"),
         ("upstream 10.20.30.40:5432 timed out", "upstream <REDACTED:ip>:5432 timed out"),
+        ("peer 192.168.1.5 refused", "peer <REDACTED:ip> refused"),
         (r"opened C:\Users\Mohak\Documents\app.py", r"opened C:\Users\<USER>\Documents\app.py"),
         ("read /home/mohak/.config/app.yml", "read /home/<USER>/.config/app.yml"),
         ("read /Users/mohak/dev/main.py", "read /Users/<USER>/dev/main.py"),
@@ -72,6 +73,7 @@ _FAKE_SK = "sk-" + ("z" * 24)
         "credentialed_url",
         "email",
         "ipv4",
+        "ipv4_lan",
         "win_home_dir",
         "linux_home_dir",
         "macos_home_dir",
@@ -92,8 +94,18 @@ def test_redact_rules_and_idempotence(raw: str, expected: str) -> None:
         "tokens: abcdefg",
         "token count: 5",
         "password: short",
+        "connect 127.0.0.1:5432",
+        "bind 0.0.0.0:80",
     ],
-    ids=["plain_log", "author_not_auth", "tokens_plural", "token_count", "short_value"],
+    ids=[
+        "plain_log",
+        "author_not_auth",
+        "tokens_plural",
+        "token_count",
+        "short_value",
+        "loopback_ipv4",
+        "unspecified_ipv4",
+    ],
 )
 def test_redact_leaves_non_secrets_unchanged(clean_line: str) -> None:
     """Verify non-secret text and boundary near-misses stay untouched."""

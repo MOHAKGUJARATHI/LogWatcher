@@ -75,6 +75,7 @@ DB path default: %APPDATA%\logwatch\logwatch.db (configurable). Writes batched ~
 logwatch watch <file> tail a file
 logwatch run -- <command> launch a command and watch its output (pass output through to terminal)
 logwatch report patterns and counts
+logwatch explain <id> ranked hypotheses and local checks for one template
 logwatch status running state and recent alerts
 logwatch mute <id> / ack <id>
 logwatch doctor check config, file access, DB health, own CPU/RAM

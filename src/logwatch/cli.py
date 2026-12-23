@@ -22,7 +22,10 @@ import typer
 from logwatch.alerts.bundler import Bundler
 from logwatch.alerts.desktop import ConsoleNotifier, DesktopNotifier
 from logwatch.config import ConfigError, Settings, load_config
+from logwatch.explain.evidence import EvidenceRunner
+from logwatch.explain.explainer import explain_template
 from logwatch.explain.redact import redact
+from logwatch.explain.rules import KnowledgeBase, KnowledgeBaseError, load_default_kb
 from logwatch.models import LogEvent
 from logwatch.pipeline.detector import Detector
 from logwatch.pipeline.miner import TemplateMiner
@@ -181,10 +184,21 @@ def _load_config_or_exit(config: Path | None) -> Settings:
         raise typer.Exit(code=1)
 
 
-def _open_store_or_exit(config: Path | None, read_only: bool) -> tuple[Store, Path]:
+def _load_kb_or_exit(settings: Settings) -> KnowledgeBase:
+    """Load the default (and optional extra) KB or print a one-line error and exit 1."""
+    try:
+        return load_default_kb(settings)
+    except KnowledgeBaseError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+
+
+def _open_store_or_exit(
+    config: Path | None, read_only: bool, settings: Settings | None = None
+) -> tuple[Store, Path]:
     """Load config and open an existing DB, printing concise errors and exiting 1 on failure."""
-    settings = _load_config_or_exit(config)
-    db_path = Path(settings.db_path)
+    resolved = settings if settings is not None else _load_config_or_exit(config)
+    db_path = Path(resolved.db_path)
     try:
         store = Store.open_existing(db_path, read_only=read_only)
     except FileNotFoundError:
@@ -427,6 +441,7 @@ def report(
             for a in alerts:
                 alert_table.add_row(str(a["type"]), str(a["sent_at"]))
             console.print(alert_table)
+            console.print(Text(f"Explain: logwatch explain {template_id}"))
             return
 
         status_val = status_filter.value if status_filter is not None else None
@@ -771,6 +786,116 @@ def run(
         raw_args = raw_args[1:]
     code = run_command_wrapper(args=raw_args, config=config, no_notify=no_notify)
     raise typer.Exit(code=code)
+
+
+@app.command()
+def explain(
+    template_id: int = typer.Argument(..., help="Template ID to explain."),
+    config: Path | None = typer.Option(
+        None, "--config", help="Path to YAML configuration file."
+    ),
+    project: Path | None = typer.Option(
+        None, "--project", help="Project root folder for local git/frame evidence checks."
+    ),
+    no_evidence: bool = typer.Option(
+        False, "--no-evidence", help="Skip local machine evidence checks (rules only)."
+    ),
+    as_json: bool = typer.Option(
+        False, "--json", help="Print explanation JSON and nothing else."
+    ),
+) -> None:
+    """Explain likely causes and read-only checks for a template."""
+    settings = _load_config_or_exit(config)
+    kb = _load_kb_or_exit(settings)
+    store, _ = _open_store_or_exit(config, read_only=True, settings=settings)
+    try:
+        tpl = store.get_template(template_id)
+        if tpl is None:
+            typer.echo(f"Template {template_id} not found")
+            raise typer.Exit(code=1)
+
+        runner: EvidenceRunner | None = None
+        if not no_evidence and settings.evidence_enabled:
+            project_root = (
+                str(project) if project is not None else settings.project_root
+            )
+            runner = EvidenceRunner(settings=settings, project_root=project_root)
+
+        explanation = explain_template(
+            store, kb, template_id, cache=False, evidence=runner
+        )
+        if explanation is None:
+            typer.echo(f"Template {template_id} not found")
+            raise typer.Exit(code=1)
+
+        if as_json:
+            typer.echo(json.dumps(explanation.to_dict(), indent=2))
+            return
+
+        console = _make_console()
+        console.print(Text(f"Template #{explanation.template_id}"))
+        console.print(_safe_text(tpl["template"], preserve_newlines=False))
+        console.print(
+            Text(
+                f"Severity: {explanation.severity}  Confidence: {explanation.confidence}"
+            )
+        )
+
+        hyp_table = Table(title="Hypotheses")
+        hyp_table.add_column("Likelihood")
+        hyp_table.add_column("Cause", overflow="fold")
+        hyp_table.add_column("How to verify", overflow="fold")
+        if explanation.hypotheses:
+            for hyp in explanation.hypotheses:
+                hyp_table.add_row(
+                    _safe_text(hyp.get("likelihood", "")),
+                    _safe_text(hyp.get("cause", "")),
+                    _safe_text(hyp.get("how_to_verify", "")),
+                )
+                for ev in hyp.get("evidence", []):
+                    hyp_table.add_row(
+                        Text(""),
+                        _safe_text(f"  - {ev}"),
+                        Text(""),
+                    )
+        else:
+            hyp_table.add_row(Text("-"), Text("No matching rule hypotheses"), Text("-"))
+        console.print(hyp_table)
+
+        console.print(Text("What I could not see:"))
+        if explanation.what_i_could_not_see:
+            for item in explanation.what_i_could_not_see:
+                console.print(_safe_text(f"  - {item}"))
+        else:
+            console.print(Text("  - (none)"))
+
+        console.print(Text("Matched rules:"))
+        if explanation.matched_rules:
+            for rule in explanation.matched_rules:
+                reasons = ", ".join(str(r) for r in rule.get("reasons", []))
+                console.print(
+                    _safe_text(
+                        f"  - {rule.get('id', '')} (specificity {rule.get('specificity', 0)}): {reasons}"
+                    )
+                )
+        else:
+            console.print(Text("  - (none)"))
+
+        if explanation.evidence_checked_at is not None:
+            console.print(
+                Text(
+                    f"Evidence checked {explanation.evidence_checked_at}. "
+                    "Checks describe THIS machine only."
+                )
+            )
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc).lower():
+            typer.echo("Database busy, try again in a moment")
+        else:
+            typer.echo(f"Database error: {exc}")
+        raise typer.Exit(code=1)
+    finally:
+        store.close()
 
 
 @app.command()

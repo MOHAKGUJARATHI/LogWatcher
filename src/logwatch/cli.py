@@ -217,13 +217,33 @@ def _open_store_or_exit(
 
 
 def _handle_outcomes(
-    detector: Detector, bundler: Bundler, outcomes: list[Outcome]
+    detector: Detector,
+    bundler: Bundler,
+    outcomes: list[Outcome],
+    store: Store | None = None,
+    kb: KnowledgeBase | None = None,
+    pipeline: Pipeline | None = None,
 ) -> None:
-    """Print new-template lines, detector alerts, and submit detections to bundler."""
+    """Print new-template lines, enrich NEW/SPIKE detections (rules only), and submit to bundler."""
     for outcome in outcomes:
         if outcome.is_new:
             typer.echo(f"NEW #{outcome.cluster_id} {outcome.template}")
         for det in detector.observe(outcome):
+            if store is not None and kb is not None and det.kind in ("new", "spike"):
+                try:
+                    exp = explain_template(store, kb, det.template_id, cache=True)
+                    if exp is not None:
+                        top_cause = exp.hypotheses[0]["cause"] if exp.hypotheses else None
+                        det.detail["top_cause"] = top_cause
+                        det.detail["confidence"] = exp.confidence
+                    else:
+                        det.detail["top_cause"] = None
+                        det.detail["confidence"] = "low"
+                except Exception as exc:
+                    det.detail["top_cause"] = None
+                    det.detail["confidence"] = "low"
+                    if pipeline is not None:
+                        pipeline.record_error(exc)
             typer.echo(f"ALERT [{det.severity}] {det.kind} #{det.template_id} {det.template}")
             bundler.submit(det)
 
@@ -266,6 +286,7 @@ def run_watch(
     sleep = sleep_fn or time.sleep
     clk = clock or time.monotonic
     settings = _load_config_or_exit(config)
+    kb = _load_kb_or_exit(settings)
     resolved_path = file.resolve()
     source_key = str(resolved_path)
     out_console = console or Console()
@@ -322,8 +343,22 @@ def run_watch(
                 while True:
                     for event in tailer.read_available():
                         silence.note_line()
-                        _handle_outcomes(detector, bundler, pipeline.process(event))
-                    _handle_outcomes(detector, bundler, pipeline.tick())
+                        _handle_outcomes(
+                            detector,
+                            bundler,
+                            pipeline.process(event),
+                            store=store,
+                            kb=kb,
+                            pipeline=pipeline,
+                        )
+                    _handle_outcomes(
+                        detector,
+                        bundler,
+                        pipeline.tick(),
+                        store=store,
+                        kb=kb,
+                        pipeline=pipeline,
+                    )
                     _handle_silence(bundler, silence.check())
                     bundler.flush_due()
                     now_mono = clk()
@@ -333,7 +368,14 @@ def run_watch(
                         last_lock_refresh = now_mono
                     sleep(settings.poll_interval_seconds)
             except KeyboardInterrupt:
-                _handle_outcomes(detector, bundler, pipeline.close())
+                _handle_outcomes(
+                    detector,
+                    bundler,
+                    pipeline.close(),
+                    store=store,
+                    kb=kb,
+                    pipeline=pipeline,
+                )
                 store.commit()
                 bundler.flush()
                 notifier.close()
@@ -600,13 +642,22 @@ def _feed_raw_line(
     pipeline: Pipeline,
     detector: Detector,
     bundler: Bundler,
+    store: Store | None = None,
+    kb: KnowledgeBase | None = None,
 ) -> None:
     """Decode one raw line and feed it through Pipeline, Detector, and Bundler."""
     text = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
     if "\r" in text:
         text = text.rsplit("\r", 1)[-1]
     event = LogEvent(timestamp=None, level=None, message=text, source=source_name)
-    _handle_outcomes(detector, bundler, pipeline.process(event))
+    _handle_outcomes(
+        detector,
+        bundler,
+        pipeline.process(event),
+        store=store,
+        kb=kb,
+        pipeline=pipeline,
+    )
 
 
 def run_command_wrapper(
@@ -629,6 +680,7 @@ def run_command_wrapper(
 
     clk = clock or time.monotonic
     settings = _load_config_or_exit(config)
+    kb = _load_kb_or_exit(settings)
     cmd_name = Path(args[0]).name
     source_name = f"run:{cmd_name}"
     lock_path = _lock_path_for(settings.db_path)
@@ -701,9 +753,24 @@ def run_command_wrapper(
                     if item is not None:
                         _, raw_line, _ = item
                         silence.note_line()
-                        _feed_raw_line(source_name, raw_line, pipeline, detector, bundler)
+                        _feed_raw_line(
+                            source_name,
+                            raw_line,
+                            pipeline,
+                            detector,
+                            bundler,
+                            store=store,
+                            kb=kb,
+                        )
 
-                    _handle_outcomes(detector, bundler, pipeline.tick())
+                    _handle_outcomes(
+                        detector,
+                        bundler,
+                        pipeline.tick(),
+                        store=store,
+                        kb=kb,
+                        pipeline=pipeline,
+                    )
                     _handle_silence(bundler, silence.check())
                     bundler.flush_due()
 
@@ -737,9 +804,24 @@ def run_command_wrapper(
                     exit_code = 0
 
             for _, raw_line, _ in wrapper.drain_nowait():
-                _feed_raw_line(source_name, raw_line, pipeline, detector, bundler)
+                _feed_raw_line(
+                    source_name,
+                    raw_line,
+                    pipeline,
+                    detector,
+                    bundler,
+                    store=store,
+                    kb=kb,
+                )
 
-            _handle_outcomes(detector, bundler, pipeline.close())
+            _handle_outcomes(
+                detector,
+                bundler,
+                pipeline.close(),
+                store=store,
+                kb=kb,
+                pipeline=pipeline,
+            )
             bundler.flush()
             notifier.close()
 

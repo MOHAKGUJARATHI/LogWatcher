@@ -144,3 +144,158 @@ def test_explain_errors_and_terminal_escaping(tmp_path: Path) -> None:
     assert r_esc.exit_code == 0, r_esc.output
     assert "[bold red]boom[/]" in r_esc.output
     assert "\x1b" not in r_esc.output
+
+
+class _RecordingNotifier:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str]] = []
+
+    def notify(self, title: str, message: str, severity: str) -> None:
+        self.calls.append((title, message, severity))
+
+
+def test_alert_possible_cause_confidence_and_truncation() -> None:
+    """Verify Possible cause wording, confidence gating, and suffix-preserving truncation."""
+    from logwatch.alerts.bundler import Bundler
+    from logwatch.alerts.desktop import MAX_MESSAGE_LEN
+    from logwatch.pipeline.detector import Detection
+
+    now = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+    t = {"v": 0.0}
+    notifier = _RecordingNotifier()
+    bundler = Bundler(notifier, Settings(bundle_window_seconds=1.0), clock=lambda: t["v"])
+
+    # Medium confidence -> shows "Possible cause:", never "Likely:"
+    bundler.submit(
+        Detection(
+            kind="new",
+            template_id=12,
+            template="Connection refused",
+            level="ERROR",
+            severity="medium",
+            ts=now,
+            detail={"top_cause": "Service is down", "confidence": "medium"},
+        )
+    )
+    t["v"] += 1.0
+    bundler.flush_due()
+    msg_med = notifier.calls[-1][1]
+    assert "Possible cause: Service is down" in msg_med
+    assert "Likely:" not in msg_med
+    assert msg_med.endswith(". Run: logwatch explain 12")
+
+    # Low confidence -> omits Possible cause
+    bundler.submit(
+        Detection(
+            kind="new",
+            template_id=13,
+            template="Mystery error",
+            level="ERROR",
+            severity="medium",
+            ts=now,
+            detail={"top_cause": "Weak guess", "confidence": "low"},
+        )
+    )
+    t["v"] += 1.0
+    bundler.flush_due()
+    msg_low = notifier.calls[-1][1]
+    assert "Possible cause:" not in msg_low
+    assert msg_low.endswith(". Run: logwatch explain 13")
+
+    # Long template + long cause -> total <= 256 and suffix NEVER cut off
+    bundler.submit(
+        Detection(
+            kind="new",
+            template_id=4567,
+            template="T" * 200,
+            level="ERROR",
+            severity="medium",
+            ts=now,
+            detail={"top_cause": "C" * 200, "confidence": "high"},
+        )
+    )
+    t["v"] += 1.0
+    bundler.flush_due()
+    msg_long = notifier.calls[-1][1]
+    assert len(msg_long) <= MAX_MESSAGE_LEN
+    assert "Possible cause:" in msg_long
+    assert msg_long.endswith(". Run: logwatch explain 4567")
+
+
+def test_handle_outcomes_enriches_caches_and_isolates_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify watch/run enrichment writes cache on tick and logs explanation failures."""
+    from logwatch.alerts.bundler import Bundler
+    from logwatch.cli import _handle_outcomes
+    from logwatch.models import LogEvent
+    from logwatch.pipeline.detector import Detector
+    from logwatch.pipeline.miner import TemplateMiner
+    from logwatch.pipeline.multiline import MultilineJoiner
+    from logwatch.pipeline.runner import Pipeline
+
+    now = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+    t = {"v": 0.0}
+    db_path = tmp_path / "enrich.db"
+    settings = Settings(db_path=str(db_path), commit_interval_seconds=1.0, bundle_window_seconds=1.0)
+    kb = load_default_kb(settings)
+    notifier = _RecordingNotifier()
+    bundler = Bundler(notifier, settings, clock=lambda: t["v"])
+
+    with Store(db_path, clock=lambda: now) as store:
+        miner = TemplateMiner()
+        joiner = MultilineJoiner(clock=lambda: t["v"])
+        pipeline = Pipeline(store, miner, joiner, settings, clock=lambda: t["v"])
+        detector = Detector(store, settings)
+
+        ev = LogEvent(
+            timestamp=now,
+            level="ERROR",
+            message="ConnectionRefusedError: ECONNREFUSED 127.0.0.1:5432",
+            source="test",
+        )
+        # Flush the pending event via MultilineJoiner idle timeout (no commit yet)
+        pipeline.process(ev)
+        t["v"] += 2.5
+        outcomes = pipeline.process(
+            LogEvent(timestamp=now, level="INFO", message="flusher", source="test")
+        )
+        _handle_outcomes(detector, bundler, outcomes, store=store, kb=kb, pipeline=pipeline)
+        t["v"] += 1.0
+        bundler.flush_due()
+        assert notifier.calls
+        assert "Possible cause:" in notifier.calls[-1][1]
+        assert "Run: logwatch explain" in notifier.calls[-1][1]
+
+        # Normal tick commits the cached explanation row
+        pipeline.tick()
+        with Store.open_existing(db_path, read_only=True) as reader:
+            cached = reader.get_explanation(outcomes[0].cluster_id)
+            assert cached is not None
+            assert json.loads(cached)["template_id"] == outcomes[0].cluster_id
+
+        # Failing explain_template increments pipeline.errors, logs to stderr, continues loop
+        import logwatch.cli as cli_mod
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("kb exploded")
+
+        monkeypatch.setattr(cli_mod, "explain_template", boom)
+        ev2 = LogEvent(
+            timestamp=now,
+            level="ERROR",
+            message="PermissionError: access denied to /var/run/secret",
+            source="test",
+        )
+        pipeline.process(ev2)
+        outcomes2 = pipeline.process(
+            LogEvent(timestamp=now, level="INFO", message="flusher2", source="test")
+        )
+        _handle_outcomes(detector, bundler, outcomes2, store=store, kb=kb, pipeline=pipeline)
+        assert pipeline.errors == 1
+        assert "kb exploded" in capsys.readouterr().err
+        t["v"] += 1.0
+        bundler.flush_due()
+        assert len(notifier.calls) == 2
+        assert "Possible cause:" not in notifier.calls[-1][1]
+

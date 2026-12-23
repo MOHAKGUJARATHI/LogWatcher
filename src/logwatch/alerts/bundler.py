@@ -10,6 +10,7 @@ from logwatch.alerts.desktop import (
     MAX_MESSAGE_LEN,
     MAX_TITLE_LEN,
     Notifier,
+    sanitize_text,
     truncate_text,
 )
 from logwatch.config import Settings
@@ -49,6 +50,67 @@ def _sort_key(item: tuple[int, Detection]) -> tuple[int, int, int]:
         _KIND_ORDER.get(det.kind, 2),
         seq,
     )
+
+
+def _fit_text(text: str, limit: int) -> str:
+    """Truncate already-sanitized ``text`` to at most ``limit`` chars."""
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return text[: limit - 3].rstrip() + "..."
+
+
+def _format_single_alert_message(det: Detection) -> str:
+    """Format a single new/spike alert without ever truncating the trailing explain hint."""
+    suffix = f". Run: logwatch explain {det.template_id}"
+    prefix = f"[{det.severity}] "
+    spike_tail = ""
+    if det.kind == "spike":
+        wc = det.detail.get("window_count", "?")
+        obs = det.detail.get("observed_factor")
+        obs_str = f"{obs:.1f}" if isinstance(obs, (int, float)) else str(obs)
+        spike_tail = f" x{obs_str} in {wc} events"
+
+    conf = det.detail.get("confidence")
+    raw_cause = det.detail.get("top_cause")
+    show_cause = (
+        conf in ("medium", "high")
+        and isinstance(raw_cause, str)
+        and bool(sanitize_text(raw_cause))
+    )
+
+    tpl_clean = sanitize_text(det.template)
+    if not show_cause:
+        budget = max(0, MAX_MESSAGE_LEN - len(prefix) - len(spike_tail) - len(suffix))
+        return f"{prefix}{_fit_text(tpl_clean, budget)}{spike_tail}{suffix}"
+
+    cause_clean = sanitize_text(raw_cause)  # type: ignore[arg-type]
+    cause_label = ". Possible cause: "
+    budget = max(
+        0,
+        MAX_MESSAGE_LEN
+        - len(prefix)
+        - len(spike_tail)
+        - len(cause_label)
+        - len(suffix),
+    )
+    if len(tpl_clean) + len(cause_clean) <= budget:
+        tpl_fit, cause_fit = tpl_clean, cause_clean
+    else:
+        tpl_budget = budget // 2
+        cause_budget = budget - tpl_budget
+        if len(tpl_clean) < tpl_budget:
+            cause_budget += tpl_budget - len(tpl_clean)
+            tpl_budget = len(tpl_clean)
+        elif len(cause_clean) < cause_budget:
+            tpl_budget += cause_budget - len(cause_clean)
+            cause_budget = len(cause_clean)
+        tpl_fit = _fit_text(tpl_clean, tpl_budget)
+        cause_fit = _fit_text(cause_clean, cause_budget)
+    return f"{prefix}{tpl_fit}{spike_tail}{cause_label}{cause_fit}{suffix}"
 
 
 def _format_detection_line(det: Detection) -> str:
@@ -152,7 +214,7 @@ class Bundler:
             if det.kind == "silence":
                 return "Logwatch: logs went quiet", det.template, severity
             title = "Logwatch: error spike" if det.kind == "spike" else "Logwatch: new error"
-            return title, _format_detection_line(det), severity
+            return title, _format_single_alert_message(det), severity
 
         title = f"Logwatch: {len(ordered)} alerts"
         top_lines = [_format_detection_line(det) for _, det in ordered[:3]]

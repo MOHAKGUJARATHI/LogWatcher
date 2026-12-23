@@ -83,7 +83,9 @@ def test_single_detection_waits_for_window_and_formats_spike() -> None:
 
     clk.advance(0.1)
     bundler.flush_due()
-    assert notifier.calls == [("Logwatch: new error", "[medium] DB timeout", "medium")]
+    assert notifier.calls == [
+        ("Logwatch: new error", "[medium] DB timeout. Run: logwatch explain 1", "medium")
+    ]
 
     bundler.submit(
         _det(2, "API slow", "critical", kind="spike", detail={"window_count": 30, "observed_factor": 6.25})
@@ -92,7 +94,7 @@ def test_single_detection_waits_for_window_and_formats_spike() -> None:
     bundler.flush_due()
     assert notifier.calls[-1] == (
         "Logwatch: error spike",
-        "[critical] API slow x6.2 in 30 events",
+        "[critical] API slow x6.2 in 30 events. Run: logwatch explain 2",
         "critical",
     )
 
@@ -242,7 +244,8 @@ def test_sanitize_truncate_and_raising_notifier() -> None:
     assert "\x00" not in message
     assert len(title) <= MAX_TITLE_LEN
     assert len(message) <= MAX_MESSAGE_LEN
-    assert message.endswith("...")
+    assert "..." in message
+    assert message.endswith(". Run: logwatch explain 1")
 
     # Raising notifier must not propagate
     failing_bundler = Bundler(RecordingNotifier(fail=True), Settings(bundle_window_seconds=5.0), clock=clk)

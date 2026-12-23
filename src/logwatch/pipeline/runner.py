@@ -78,7 +78,7 @@ class Pipeline:
                 return "ERROR"
         return None
 
-    def _record_error(self, exc: Exception) -> None:
+    def record_error(self, exc: Exception) -> None:
         """Increment error count and rate-limit stderr diagnostics to once per 10 seconds."""
         self.errors += 1
         now = self._clock()
@@ -88,6 +88,10 @@ class Pipeline:
         ):
             print(f"logwatch pipeline error: {exc}", file=sys.stderr)
             self._last_error_log_time = now
+
+    def _record_error(self, exc: Exception) -> None:
+        """Backward-compatible wrapper around ``record_error``."""
+        self.record_error(exc)
 
     def _handle_completed(self, events: list[LogEvent]) -> list[Outcome]:
         """Filter, redact, normalize, mine, and store completed events."""

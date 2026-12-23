@@ -323,3 +323,76 @@ def test_budget_exceeded_and_likelihood_reordering_and_confidence(
         ticks["t"] = 10.0
         assert ev_runner.run("memory_pressure", _ctx("OOMKilled")).status == "unknown"
 
+
+def test_missing_project_root_message_only_when_needed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify missing project_root message appears only when a check needed project_root."""
+    skipped_msg = "Checks needing a project folder were skipped (set project_root)"
+    now = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+    kb = KnowledgeBase.load(KB_PATH)
+    runner = EvidenceRunner(Settings(project_root=None))
+    monkeypatch.setattr(psutil, "net_connections", lambda kind="inet": [])
+
+    with Store(tmp_path / "proj_msg.db", clock=lambda: now) as store:
+        # 1. ECONNREFUSED (port_listening only) -> must NOT mention missing project_root
+        store.record_event(
+            1,
+            "Connection refused 127.0.0.1:<NUM>",
+            "ERROR",
+            now,
+            "ConnectionRefusedError: ECONNREFUSED 127.0.0.1:8765",
+        )
+        # 2. HTTP 401 with sample token only (no Python frame) -> must NOT mention missing project_root
+        store.record_event(
+            2,
+            "HTTP <NUM> Unauthorized",
+            "ERROR",
+            now,
+            "HTTP 401 Unauthorized PAYMENT_API_KEY missing",
+        )
+        # 3. AttributeError (recent_git_change) -> MUST mention missing project_root
+        store.record_event(
+            3,
+            "AttributeError: 'NoneType'",
+            "ERROR",
+            now,
+            "AttributeError: 'NoneType' object has no attribute 'id'",
+        )
+        # 4. HTTP 401 with Python frame -> MUST mention missing project_root
+        store.record_event(
+            4,
+            "HTTP <NUM> Unauthorized frame",
+            "ERROR",
+            now,
+            'HTTP 401 Unauthorized\n  File "app.py", line 10, in call_api',
+        )
+        # 5. Unknown error (no match) after a call that set the flag -> must NOT mention it
+        store.record_event(
+            5,
+            "completely unusual custom message",
+            "ERROR",
+            now,
+            "completely unusual custom message",
+        )
+        store.commit()
+
+        exp_econn = explain_template(store, kb, 1, evidence=runner)
+        assert exp_econn is not None
+        assert skipped_msg not in exp_econn.what_i_could_not_see
+
+        exp_http_tok = explain_template(store, kb, 2, evidence=runner)
+        assert exp_http_tok is not None
+        assert skipped_msg not in exp_http_tok.what_i_could_not_see
+
+        exp_git = explain_template(store, kb, 3, evidence=runner)
+        assert exp_git is not None
+        assert skipped_msg in exp_git.what_i_could_not_see
+
+        exp_frame = explain_template(store, kb, 4, evidence=runner)
+        assert exp_frame is not None
+        assert skipped_msg in exp_frame.what_i_could_not_see
+
+        exp_unknown = explain_template(store, kb, 5, evidence=runner)
+        assert exp_unknown is not None
+        assert skipped_msg not in exp_unknown.what_i_could_not_see

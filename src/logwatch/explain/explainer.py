@@ -239,14 +239,13 @@ def explain_template(
         if not had_real_check:
             what_missing.append(_ENV_NOT_CHECKED)
         what_missing.extend(check_unknowns)
+        if evidence is not None and evidence.missing_project_root_skipped:
+            if _PROJECT_ROOT_SKIPPED not in what_missing:
+                what_missing.append(_PROJECT_ROOT_SKIPPED)
     else:
         hypotheses = []
         top_supported = False
         what_missing = ["No known rule for this error", _ENV_NOT_CHECKED]
-
-    if evidence is not None and not evidence.project_root:
-        if _PROJECT_ROOT_SKIPPED not in what_missing:
-            what_missing.append(_PROJECT_ROOT_SKIPPED)
 
     confidence = _confidence_for(matches, top_hypothesis_supported=top_supported)
 

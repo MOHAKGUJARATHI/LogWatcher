@@ -131,10 +131,12 @@ class EvidenceRunner:
 
         raw_root = project_root if project_root is not None else settings.project_root
         self.project_root: str | None = str(raw_root) if raw_root is not None else None
+        self.missing_project_root_skipped: bool = False
         self._deadline: float | None = None
 
     def reset_budget(self) -> None:
         """Start a fresh total execution budget for one explanation run."""
+        self.missing_project_root_skipped = False
         self._deadline = self._clock() + max(0.0, self._settings.evidence_timeout_seconds)
 
     def _budget_exceeded(self) -> bool:
@@ -262,11 +264,15 @@ class EvidenceRunner:
                 break
 
         if len(candidates) < _MAX_ENV_CANDIDATES:
-            for name in self._collect_env_names_from_frames(context.samples):
-                if name not in candidates:
-                    candidates.append(name)
-                    if len(candidates) >= _MAX_ENV_CANDIDATES:
-                        break
+            if not self.project_root:
+                if any(_PY_FRAME_RE.search(sample[:4000]) for sample in context.samples):
+                    self.missing_project_root_skipped = True
+            else:
+                for name in self._collect_env_names_from_frames(context.samples):
+                    if name not in candidates:
+                        candidates.append(name)
+                        if len(candidates) >= _MAX_ENV_CANDIDATES:
+                            break
 
         if not candidates:
             return EvidenceResult(
@@ -325,6 +331,7 @@ class EvidenceRunner:
     def _check_recent_git_change(self, context: EvidenceContext) -> EvidenceResult:
         """Check commit count and newest short hash/time shortly before first_seen."""
         if not self.project_root:
+            self.missing_project_root_skipped = True
             return EvidenceResult(
                 check_id="recent_git_change",
                 status="unknown",

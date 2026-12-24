@@ -3,10 +3,32 @@
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from logwatch.models import LogEvent
 from logwatch.pipeline.parser import parse_event
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+_FIXED_NOW = datetime(2026, 12, 20, 12, 0, 0)
+_FIXED_TODAY = date(2026, 12, 20)
+
+
+@pytest.fixture(autouse=True)
+def _freeze_parser_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Freeze parser clock so syslog/bare-time tests never depend on current date."""
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return _FIXED_NOW if tz is None else _FIXED_NOW.astimezone(tz)
+
+    class _FrozenDate(date):
+        @classmethod
+        def today(cls):  # type: ignore[override]
+            return _FIXED_TODAY
+
+    monkeypatch.setattr("logwatch.pipeline.parser.datetime", _FrozenDateTime)
+    monkeypatch.setattr("logwatch.pipeline.parser.date", _FrozenDate)
 
 
 def _ev(line: str) -> LogEvent:
@@ -29,14 +51,13 @@ def test_parse_plain_lines_fixture() -> None:
     assert parsed[1].level == "WARN"
     assert parsed[1].message == "Slow query detected (1200ms)"
 
-    # 3. Syslog "Dec 16 10:20:02" (current year) + [critical] -> CRITICAL
-    assert parsed[2].timestamp == datetime(datetime.now().year, 12, 16, 10, 20, 2)
+    # 3. Syslog "Dec 16 10:20:02" (frozen year) + [critical] -> CRITICAL
+    assert parsed[2].timestamp == datetime(2026, 12, 16, 10, 20, 2)
     assert parsed[2].level == "CRITICAL"
     assert parsed[2].message == "Service heartbeat missed"
 
-    # 4. Bare HH:MM:SS (today) + DEBUG:
-    today = date.today()
-    assert parsed[3].timestamp == datetime(today.year, today.month, today.day, 10, 20, 3)
+    # 4. Bare HH:MM:SS (frozen today) + DEBUG:
+    assert parsed[3].timestamp == datetime(2026, 12, 20, 10, 20, 3)
     assert parsed[3].level == "DEBUG"
     assert parsed[3].message == "Cache hit for key session"
 
@@ -69,12 +90,11 @@ def test_parse_json_logs_fixture() -> None:
     assert parsed[1].level == "ERROR"
     assert parsed[1].message == "Failed to write cache"
 
-    assert parsed[2].timestamp == datetime(datetime.now().year, 12, 16, 10, 15, 2)
+    assert parsed[2].timestamp == datetime(2026, 12, 16, 10, 15, 2)
     assert parsed[2].level == "CRITICAL"
     assert parsed[2].message == "Out of memory"
 
-    today = date.today()
-    assert parsed[3].timestamp == datetime(today.year, today.month, today.day, 10, 15, 3)
+    assert parsed[3].timestamp == datetime(2026, 12, 20, 10, 15, 3)
     assert parsed[3].level == "TRACE"
     assert parsed[3].message == "Entering loop"
 
@@ -117,15 +137,14 @@ def test_requested_parser_edge_cases() -> None:
     ev1 = parse_event(_ev("Traceback (most recent call last):"))
     assert ev1.level is None
 
-    # 2. Syslog "Dec 16 10:01:02 host ERROR boom" -> timestamp with current year, level ERROR
+    # 2. Syslog "Dec 16 10:01:02 host ERROR boom" -> timestamp with frozen year, level ERROR
     ev2 = parse_event(_ev("Dec 16 10:01:02 host ERROR boom"))
-    assert ev2.timestamp == datetime(datetime.now().year, 12, 16, 10, 1, 2)
+    assert ev2.timestamp == datetime(2026, 12, 16, 10, 1, 2)
     assert ev2.level == "ERROR"
 
-    # 3. Bare "10:01:02 WARNING disk low" -> today's date, level WARN
+    # 3. Bare "10:01:02 WARNING disk low" -> frozen today's date, level WARN
     ev3 = parse_event(_ev("10:01:02 WARNING disk low"))
-    today = date.today()
-    assert ev3.timestamp == datetime(today.year, today.month, today.day, 10, 1, 2)
+    assert ev3.timestamp == datetime(2026, 12, 20, 10, 1, 2)
     assert ev3.level == "WARN"
     assert ev3.message == "disk low"
 

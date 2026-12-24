@@ -102,9 +102,26 @@ def test_open_existing_read_only_and_wrong_user_version(tmp_path: Path) -> None:
     assert "Database was created by a different version" in res.output
 
 
-def test_report_ordering_top_since_status_detail_and_sanitization(tmp_path: Path) -> None:
+_FIXED_NOW = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _freeze_cli_datetime(monkeypatch: pytest.MonkeyPatch, fixed: datetime) -> None:
+    """Freeze ``logwatch.cli.datetime.now`` to ``fixed``."""
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return fixed if tz is None else fixed.astimezone(tz)
+
+    monkeypatch.setattr("logwatch.cli.datetime", _FrozenDateTime)
+
+
+def test_report_ordering_top_since_status_detail_and_sanitization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify report ordering, --top, --since (hour resolution), --status, --id, and markup escaping."""
-    now = datetime.now(timezone.utc)
+    _freeze_cli_datetime(monkeypatch, _FIXED_NOW)
+    now = _FIXED_NOW
     db_path = tmp_path / "rep.db"
     _seed_db(db_path, now)
     cfg = _write_cfg(tmp_path, db_path)
@@ -151,7 +168,7 @@ def test_report_ordering_top_since_status_detail_and_sanitization(tmp_path: Path
 
 def test_report_user_errors_no_traceback(tmp_path: Path) -> None:
     """Verify invalid --since, --top < 1, invalid --status, and locked DB exit 1 cleanly."""
-    now = datetime.now(timezone.utc)
+    now = _FIXED_NOW
     db_path = tmp_path / "err.db"
     _seed_db(db_path, now)
     cfg = _write_cfg(tmp_path, db_path)
@@ -187,7 +204,7 @@ def test_database_locked_error_message(
 
 def test_mute_ack_undo_and_live_detector_mute(tmp_path: Path) -> None:
     """Verify mute/ack/undo transitions, error cases, and live mute effect on Detector."""
-    now = datetime.now(timezone.utc)
+    now = _FIXED_NOW
     db_path = tmp_path / "mute.db"
     _seed_db(db_path, now)
     cfg = _write_cfg(tmp_path, db_path)
@@ -225,7 +242,8 @@ def test_status_alive_stale_and_corrupted_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify status output with alive, stale, empty, and corrupted watch.lock.json files."""
-    now = datetime.now(timezone.utc)
+    _freeze_cli_datetime(monkeypatch, _FIXED_NOW)
+    now = _FIXED_NOW
     db_path = tmp_path / "stat.db"
     lock_path = tmp_path / "watch.lock.json"
     _seed_db(db_path, now)
@@ -274,7 +292,8 @@ def test_watch_lock_guard_refuses_second_overwrites_stale_and_cleans_up(
     cfg = _write_cfg(tmp_path, db_path)
     lock_path = tmp_path / "watch.lock.json"
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    _freeze_cli_datetime(monkeypatch, _FIXED_NOW)
+    now_iso = _FIXED_NOW.isoformat()
     lock_path.write_text(
         json.dumps(
             {
@@ -310,3 +329,44 @@ def test_watch_lock_guard_refuses_second_overwrites_stale_and_cleans_up(
     )
     assert res_ok.exit_code == 0
     assert not lock_path.exists()
+
+
+def test_write_lock_refresh_retries_and_skips_without_deleting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify lock refresh retries transient PermissionError twice then succeeds, and skips after 5 failures."""
+    from logwatch.cli import _write_lock_refresh
+
+    lock_path = tmp_path / "watch.lock.json"
+    lock_path.write_text('{"pid": 1, "updated_at": "old"}', encoding="utf-8")
+
+    real_replace = os.replace
+    attempts = {"n": 0}
+    waits: list[float] = []
+
+    def flaky_replace(src, dst):
+        attempts["n"] += 1
+        if attempts["n"] <= 2:
+            raise PermissionError(5, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr("logwatch.cli.os.replace", flaky_replace)
+    _write_lock_refresh(lock_path, {"pid": 1, "updated_at": "new"}, sleep_fn=waits.append)
+    assert attempts["n"] == 3
+    assert waits == [0.02, 0.02]
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["updated_at"] == "new"
+
+    # Persistent OSError: 5 attempts, never crashes, never deletes the lock
+    attempts["n"] = 0
+    waits.clear()
+
+    def always_fail(src, dst):
+        attempts["n"] += 1
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr("logwatch.cli.os.replace", always_fail)
+    _write_lock_refresh(lock_path, {"pid": 1, "updated_at": "newer"}, sleep_fn=waits.append)
+    assert attempts["n"] == 5
+    assert waits == [0.02, 0.02, 0.02, 0.02]
+    assert lock_path.exists()
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["updated_at"] == "new"

@@ -12,7 +12,7 @@ def test_bundled_kb_load_time() -> None:
     start = time.perf_counter()
     kb = load_default_kb(Settings())
     elapsed = time.perf_counter() - start
-    assert len(kb.entries) >= 17
+    assert len(kb.entries) == 50
     assert elapsed < 0.5, f"KB load took {elapsed:.3f}s"
 
 

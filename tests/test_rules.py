@@ -28,10 +28,10 @@ def _valid_cause() -> list[dict[str, str]]:
     return [{"cause": "Something broke", "likelihood": "high", "verify": "Check it"}]
 
 
-def test_starter_kb_loads_with_17_entries() -> None:
-    """Verify packaged src/logwatch/data/common_errors.yaml loads cleanly with 17 entries."""
+def test_starter_kb_loads_with_50_entries() -> None:
+    """Verify packaged src/logwatch/data/common_errors.yaml loads cleanly with 50 entries."""
     kb = KnowledgeBase.load(KB_PATH)
-    assert len(kb.entries) == 17
+    assert len(kb.entries) == 50
     assert len(kb.version) == 64
 
 
@@ -189,7 +189,7 @@ def test_load_default_kb_from_other_cwd(
     """Verify packaged KB loads via importlib.resources when cwd is tmp_path."""
     monkeypatch.chdir(tmp_path)
     kb = load_default_kb(Settings())
-    assert len(kb.entries) == 17
+    assert len(kb.entries) == 50
     assert len(kb.version) == 64
 
 

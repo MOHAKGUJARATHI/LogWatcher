@@ -6,7 +6,7 @@ from importlib import resources
 from pathlib import Path
 import re
 import re._parser as _re_parser
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 import yaml
@@ -53,6 +53,8 @@ class RuleEntry(BaseModel):
     http_status: list[int] = Field(default_factory=list)
     errno: list[str] = Field(default_factory=list)
     causes: list[Cause] = Field(min_length=1, max_length=5)
+    examples: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list)
+    near_misses: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -121,6 +123,61 @@ def validate_safe_regex(pattern: str, flags: int = re.IGNORECASE) -> re.Pattern[
         return re.compile(pattern, flags)
     except re.error as exc:
         raise ValueError(f"invalid regex ({exc})") from exc
+
+
+def _longest_mandatory_ascii_literal(nodes: Any) -> str:
+    """Return the longest contiguous mandatory ASCII literal in ``nodes`` (lowercased)."""
+    best = ""
+    cur: list[str] = []
+
+    def _flush() -> None:
+        nonlocal best
+        if len(cur) > len(best):
+            best = "".join(cur)
+        cur.clear()
+
+    for op, av in nodes:
+        if op == _re_parser.LITERAL and av < 128:
+            cur.append(chr(av).lower())
+        elif op == _re_parser.SUBPATTERN:
+            inner = av[3]
+            if len(inner) == 1 and inner[0][0] == _re_parser.BRANCH:
+                _flush()
+            else:
+                # Only treat nested literal as mandatory without crossing optional boundaries.
+                sub = _longest_mandatory_ascii_literal(inner)
+                if len(sub) > len(best):
+                    best = sub
+                _flush()
+        else:
+            _flush()
+    _flush()
+    return best
+
+
+def _extract_prefilter_keywords(pattern: str) -> tuple[str, ...] | None:
+    """Extract sound lowercased ASCII literal prefilter keywords for each top-level branch.
+
+    Returns ``None`` if any branch lacks a mandatory ASCII literal of length >= 3.
+    Only applied when the haystack is pure ASCII (where ``re.IGNORECASE`` matches ASCII folding).
+    """
+    try:
+        parsed = _re_parser.parse(pattern)
+    except Exception:
+        return None
+
+    if len(parsed) == 1 and parsed[0][0] == _re_parser.BRANCH:
+        branches = parsed[0][1][1]
+    else:
+        branches = [parsed]
+
+    keywords: list[str] = []
+    for branch in branches:
+        lit = _longest_mandatory_ascii_literal(branch)
+        if len(lit) < 3:
+            return None
+        keywords.append(lit)
+    return tuple(dict.fromkeys(keywords))
 
 
 def _validate_and_compile_regex(entry_id: str, pattern: str) -> re.Pattern[str]:
@@ -209,6 +266,12 @@ class KnowledgeBase:
         """Initialize a knowledge base from validated entries."""
         self.entries = entries
         self._compiled = compiled_regexes
+        self._prefilters: dict[str, tuple[str, ...]] = {}
+        for entry in entries:
+            if entry.match is not None and entry.id in compiled_regexes:
+                kws = _extract_prefilter_keywords(entry.match)
+                if kws is not None:
+                    self._prefilters[entry.id] = kws
         self.version = version
 
     @classmethod
@@ -230,6 +293,8 @@ class KnowledgeBase:
     ) -> list[RuleMatch]:
         """Match template, redacted samples, and signals against all rules."""
         haystack = "\n".join([template, *samples])[:_MAX_MATCH_TEXT_LEN]
+        is_ascii = haystack.isascii()
+        haystack_lower = haystack.lower() if is_ascii else ""
         matches: list[RuleMatch] = []
 
         for order, entry in enumerate(self.entries):
@@ -237,9 +302,11 @@ class KnowledgeBase:
 
             regex = self._compiled.get(entry.id)
             if regex is not None:
-                m = regex.search(haystack)
-                if m is not None:
-                    reasons.append(f"matched text '{m.group(0)}'")
+                kws = self._prefilters.get(entry.id) if is_ascii else None
+                if kws is None or any(kw in haystack_lower for kw in kws):
+                    m = regex.search(haystack)
+                    if m is not None:
+                        reasons.append(f"matched text '{m.group(0)}'")
 
             if (
                 entry.exceptions

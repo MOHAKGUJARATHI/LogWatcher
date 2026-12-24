@@ -29,7 +29,7 @@ def _write_cfg(
 
 
 def _seed_db(db_path: Path) -> None:
-    now = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
     with Store(db_path, clock=lambda: now) as store:
         store.record_event(
             1,
@@ -113,6 +113,85 @@ def test_explain_no_evidence_skips_runner_and_footer(
     assert calls == []
     assert "Evidence checked" not in res.output
     assert "Checks describe THIS machine only." not in res.output
+    assert "Local checks could not run" not in res.output
+    assert "No local checks apply to this error." not in res.output
+
+
+def test_explain_four_footer_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify all 4 footer states and that evidence_checked_at is set only on real results."""
+    now = datetime.now(timezone.utc)
+    db_path = tmp_path / "footers.db"
+    with Store(db_path, clock=lambda: now) as store:
+        # 1: has port_listening check
+        store.record_event(
+            1,
+            "Connection refused 127.0.0.1:<NUM>",
+            "ERROR",
+            now,
+            "ConnectionRefusedError: ECONNREFUSED 127.0.0.1:8765",
+        )
+        # 2: matches dns_failure (no evidence_checks)
+        store.record_event(
+            2,
+            "getaddrinfo failed",
+            "ERROR",
+            now,
+            "socket.gaierror: getaddrinfo failed for example.invalid",
+        )
+        store.commit()
+
+    cfg = _write_cfg(tmp_path, db_path)
+
+    # State 1: at least one real result -> "Evidence checked ..."
+    monkeypatch.setattr(psutil, "net_connections", lambda kind="inet": [])
+    r_checked = runner.invoke(app, ["explain", "1", "--config", str(cfg)])
+    assert r_checked.exit_code == 0, r_checked.output
+    assert "Evidence checked " in r_checked.output
+    assert "Checks describe THIS machine only." in r_checked.output
+    r_checked_json = runner.invoke(app, ["explain", "1", "--config", str(cfg), "--json"])
+    assert "evidence_checked_at" in json.loads(r_checked_json.output)
+
+    # State 2: checks attempted, every one returned unknown -> "Local checks could not run"
+    def raise_denied(kind: str = "inet"):
+        raise psutil.AccessDenied(pid=0)
+
+    monkeypatch.setattr(psutil, "net_connections", raise_denied)
+    r_unknown = runner.invoke(app, ["explain", "1", "--config", str(cfg)])
+    assert r_unknown.exit_code == 0, r_unknown.output
+    assert "Local checks could not run (see 'What I could not see')." in r_unknown.output
+    assert "Evidence checked" not in r_unknown.output
+    r_unknown_json = runner.invoke(app, ["explain", "1", "--config", str(cfg), "--json"])
+    assert "evidence_checked_at" not in json.loads(r_unknown_json.output)
+
+    # State 3: no check applies to matched rule -> "No local checks apply to this error."
+    r_none = runner.invoke(app, ["explain", "2", "--config", str(cfg)])
+    assert r_none.exit_code == 0, r_none.output
+    assert "No local checks apply to this error." in r_none.output
+    assert "Evidence checked" not in r_none.output
+    r_none_json = runner.invoke(app, ["explain", "2", "--config", str(cfg), "--json"])
+    assert "evidence_checked_at" not in json.loads(r_none_json.output)
+
+    # State 4: evidence disabled (--no-evidence and evidence_enabled: false) -> no footer
+    r_off = runner.invoke(app, ["explain", "1", "--config", str(cfg), "--no-evidence"])
+    assert r_off.exit_code == 0, r_off.output
+    for phrase in (
+        "Evidence checked",
+        "Local checks could not run",
+        "No local checks apply to this error.",
+    ):
+        assert phrase not in r_off.output
+
+    cfg_off = _write_cfg(tmp_path, db_path, name="off.yaml", evidence_enabled=False)
+    r_cfg_off = runner.invoke(app, ["explain", "1", "--config", str(cfg_off)])
+    assert r_cfg_off.exit_code == 0, r_cfg_off.output
+    for phrase in (
+        "Evidence checked",
+        "Local checks could not run",
+        "No local checks apply to this error.",
+    ):
+        assert phrase not in r_cfg_off.output
 
 
 def test_explain_errors_and_terminal_escaping(tmp_path: Path) -> None:

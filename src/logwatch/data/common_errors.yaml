@@ -13,6 +13,12 @@
     - cause: "Local firewall or security rule is blocking the port"
       likelihood: low
       verify: "Check firewall rules for the destination port"
+  examples:
+    - "ConnectionRefusedError: [Errno 111] ECONNREFUSED 127.0.0.1:5432"
+    - "java.net.ConnectException: Connection refused to localhost:8080"
+  near_misses:
+    - "INFO request refused by rate limiter policy"
+    - "Connection established to 127.0.0.1:5432"
 
 - id: connection_reset
   match: "ECONNRESET|Connection reset by peer|broken pipe|EPIPE"
@@ -28,6 +34,12 @@
     - cause: "Client disconnected before the response completed"
       likelihood: low
       verify: "Check whether request timeouts or cancellations correlate with this error"
+  examples:
+    - "ConnectionResetError: [Errno 104] Connection reset by peer"
+    - "read ECONNRESET on socket connection"
+  near_misses:
+    - "Password reset link sent to user"
+    - "INFO connection pool settings reset to defaults"
 
 - id: timeout
   match: "ETIMEDOUT|timed out|read timeout|connect timeout|deadline exceeded"
@@ -43,6 +55,12 @@
     - cause: "Configured timeout is too tight for the workload"
       likelihood: low
       verify: "Compare normal operation duration with the configured timeout threshold"
+  examples:
+    - "TimeoutError: [Errno 110] ETIMEDOUT connecting to upstream"
+    - "requests.exceptions.ReadTimeout: HTTPSConnectionPool timed out"
+  near_misses:
+    - "Starting server with timeout=30"
+    - "Request completed before the timeout"
 
 - id: dns_failure
   match: "ENOTFOUND|getaddrinfo failed|name or service not known|Temporary failure in name resolution|UnknownHostException"
@@ -55,6 +73,12 @@
     - cause: "DNS resolver is unreachable or overloaded"
       likelihood: medium
       verify: "Check network connectivity and configured DNS server health"
+  examples:
+    - "socket.gaierror: [Errno -2] Name or service not known"
+    - "Error: getaddrinfo ENOTFOUND service.internal"
+  near_misses:
+    - "INFO DNS cache warmed with 12 records"
+    - "Resolved hostname service.internal successfully"
 
 - id: module_not_found
   match: "No module named|cannot find module|ImportError"
@@ -70,6 +94,12 @@
     - cause: "Circular import or version mismatch broke module loading"
       likelihood: low
       verify: "Inspect the full traceback import chain and installed package version"
+  examples:
+    - "ModuleNotFoundError: No module named 'requests'"
+    - "ImportError: cannot import name 'Foo' from 'bar'"
+  near_misses:
+    - "INFO loaded plugin module payments"
+    - "Module initialized in 12ms"
 
 - id: none_attribute_error
   match: "'NoneType' object has no attribute|NullPointerException|Cannot read propert"
@@ -82,6 +112,12 @@
     - cause: "Optional config or environment value was unset"
       likelihood: medium
       verify: "Verify required configuration keys are present (without printing secret values)"
+  examples:
+    - "AttributeError: 'NoneType' object has no attribute 'strip'"
+    - "java.lang.NullPointerException at App.run(App.java:14)"
+  near_misses:
+    - "INFO optional profile field is None, using default"
+    - "Attribute validation completed for user form"
 
 - id: file_not_found
   match: "No such file or directory|cannot find the path specified|ENOENT"
@@ -97,6 +133,12 @@
     - cause: "File was rotated, moved, or deleted before being read"
       likelihood: low
       verify: "Check parent directory contents and rotation timestamps"
+  examples:
+    - "FileNotFoundError: [Errno 2] No such file or directory: '/var/app/data.json'"
+    - "Error: ENOENT: no such file or directory, open 'config.yml'"
+  near_misses:
+    - "INFO optional override file absent, continuing"
+    - "INFO file uploaded successfully to storage"
 
 - id: permission_denied
   match: "Permission denied|Access is denied|EACCES"
@@ -109,6 +151,12 @@
     - cause: "File is locked by another process (common on Windows)"
       likelihood: medium
       verify: "Check whether another process holds the target file open"
+  examples:
+    - "PermissionError: [Errno 13] Permission denied: '/etc/app/secret.conf'"
+    - "Error: EACCES: permission denied, open '/var/log/app.log'"
+  near_misses:
+    - "INFO permission check passed for user"
+    - "INFO role permissions updated by admin"
 
 - id: address_in_use
   match: "Address already in use|Only one usage of each socket address|EADDRINUSE"
@@ -122,6 +170,12 @@
     - cause: "Previous instance socket is still in TIME_WAIT"
       likelihood: low
       verify: "Check TCP socket states for the port"
+  examples:
+    - "OSError: [Errno 98] Address already in use"
+    - "Error: listen EADDRINUSE: address already in use 0.0.0.0:8080"
+  near_misses:
+    - "INFO bound server address 0.0.0.0:8080"
+    - "INFO email address updated for account"
 
 - id: out_of_memory
   match: "OOMKilled|out of memory|Cannot allocate memory|Java heap space"
@@ -137,6 +191,12 @@
     - cause: "Single oversized input or query loaded entirely into memory"
       likelihood: low
       verify: "Check request or batch sizes around the time of the error"
+  examples:
+    - "java.lang.OutOfMemoryError: Java heap space"
+    - "Container terminated with reason OOMKilled"
+  near_misses:
+    - "INFO memory usage is 42% of available RAM"
+    - "INFO cache cleared to reclaim memory"
 
 - id: disk_full
   match: "No space left on device|disk full|ENOSPC"
@@ -149,6 +209,12 @@
     - cause: "Filesystem ran out of inodes on Unix"
       likelihood: low
       verify: "Check inode usage with df -i on Linux/macOS"
+  examples:
+    - "OSError: [Errno 28] No space left on device"
+    - "write failed: ENOSPC while flushing buffer"
+  near_misses:
+    - "INFO disk free space check passed: 62% free"
+    - "INFO trimmed whitespace from input field"
 
 - id: too_many_open_files
   match: "Too many open files|EMFILE"
@@ -160,6 +226,12 @@
     - cause: "OS open-file limit (ulimit) is too low for concurrency"
       likelihood: medium
       verify: "Check the process open-file limit against active connection count"
+  examples:
+    - "OSError: [Errno 24] Too many open files"
+    - "Error: EMFILE: too many open files, open '/var/log/a.log'"
+  near_misses:
+    - "INFO opened 3 configuration files"
+    - "INFO file watcher started monitoring directory"
 
 - id: http_auth
   match: "HTTP(?: status)?[ =:]*(?:401|403)|Unauthorized|Forbidden"
@@ -172,6 +244,12 @@
     - cause: "Account lacks permission/scope for the requested resource"
       likelihood: medium
       verify: "Review the role or scopes granted to the caller identity"
+  examples:
+    - "HTTP 401 Unauthorized from upstream API"
+    - "HTTP status 403 Forbidden calling /admin/export"
+  near_misses:
+    - "HTTP 200 OK in 14ms"
+    - "INFO authentication middleware initialized"
 
 - id: http_rate_limit
   match: "HTTP(?: status)?[ =:]*429|Too Many Requests|rate limit"
@@ -183,6 +261,12 @@
     - cause: "Missing backoff/retry jitter amplified retries during a blip"
       likelihood: medium
       verify: "Inspect retry logic and concurrency limits for the client"
+  examples:
+    - "HTTP 429 Too Many Requests from payment gateway"
+    - "HTTP status 429 rate limit exceeded for tenant"
+  near_misses:
+    - "INFO processed 429 items in batch"
+    - "HTTP 200 OK remaining quota 950"
 
 - id: http_5xx_upstream
   match: "HTTP(?: status)?[ =:]*50[0234]|Bad Gateway|Service Unavailable|Gateway Timeout"
@@ -197,6 +281,12 @@
     - cause: "Recent deployment introduced an unhandled backend exception"
       likelihood: low
       verify: "Compare error start time against recent deployment or config changes"
+  examples:
+    - "HTTP 502 Bad Gateway from upstream proxy"
+    - "HTTP status 503 Service Unavailable"
+  near_misses:
+    - "INFO order total 502 cents"
+    - "HTTP 204 No Content in 8ms"
 
 - id: db_connection_failure
   match: "too many connections|remaining connection slots|OperationalError:.*connect|SQLTransientConnectionException|connection pool exhausted"
@@ -211,6 +301,12 @@
     - cause: "Database credentials or SSL parameters are misconfigured"
       likelihood: low
       verify: "Verify DB config keys exist and match expected host/database name (no secret values)"
+  examples:
+    - "psycopg2.OperationalError: FATAL: too many connections for role app"
+    - "FATAL: remaining connection slots are reserved for superuser"
+  near_misses:
+    - "INFO database connection pool warmed with 5 connections"
+    - "INFO executed 42 queries in 18ms"
 
 - id: tls_cert_failed
   match: "CERTIFICATE_VERIFY_FAILED|certificate verify failed|SSLHandshakeException|self[- ]signed certificate|certificate has expired"
@@ -225,3 +321,9 @@
     - cause: "System clock skew caused certificate validity check to fail"
       likelihood: low
       verify: "Compare local system UTC time against a known accurate time source"
+  examples:
+    - "ssl.SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"
+    - "javax.net.ssl.SSLHandshakeException: PKIX path building failed"
+  near_misses:
+    - "INFO TLS certificate valid for 84 more days"
+    - "INFO loaded system CA bundle"

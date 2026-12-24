@@ -38,6 +38,7 @@ class Explanation:
     signals: list[str] = field(default_factory=list)
     schema_version: int = EXPLANATION_SCHEMA_VERSION
     evidence_checked_at: str | None = None
+    evidence_outcome: Literal["checked", "unknown", "none", "disabled"] = "disabled"
     template_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -101,11 +102,12 @@ def _build_hypotheses(
     matches: list[RuleMatch],
     evidence: EvidenceRunner | None,
     context: EvidenceContext | None,
-) -> tuple[list[dict[str, Any]], list[str], bool, bool]:
-    """Build ranked hypotheses, returning ``(hypotheses, unknowns, had_real_check, top_supported)``."""
+) -> tuple[list[dict[str, Any]], list[str], bool, bool, bool]:
+    """Build ranked hypotheses, returning ``(hypotheses, unknowns, had_real_check, had_attempted, top_supported)``."""
     candidates: list[tuple[tuple[int, int, int], dict[str, Any], bool]] = []
     unknowns: list[str] = []
     had_real_check = False
+    had_attempted = False
 
     if evidence is not None:
         evidence.reset_budget()
@@ -118,6 +120,7 @@ def _build_hypotheses(
 
             if evidence is not None and context is not None:
                 for check_id in cause.evidence_checks:
+                    had_attempted = True
                     res = evidence.run(check_id, context)
                     if res.status == "supports":
                         ev_list.append(res.text)
@@ -166,7 +169,13 @@ def _build_hypotheses(
             deduped_supported.append(supported)
 
     top_supported = deduped_supported[0] if deduped_supported else False
-    return deduped[:_MAX_HYPOTHESES], unknowns, had_real_check, top_supported
+    return (
+        deduped[:_MAX_HYPOTHESES],
+        unknowns,
+        had_real_check,
+        had_attempted,
+        top_supported,
+    )
 
 
 def explain_template(
@@ -217,10 +226,9 @@ def explain_template(
     ]
 
     context: EvidenceContext | None = None
-    evidence_checked_at: str | None = None
+    now_utc: datetime | None = None
     if evidence is not None:
         now_utc = store.now_utc()
-        evidence_checked_at = now_utc.isoformat()
         context = EvidenceContext(
             template=template_text,
             samples=sample_texts,
@@ -232,9 +240,13 @@ def explain_template(
         )
 
     if matches:
-        hypotheses, check_unknowns, had_real_check, top_supported = _build_hypotheses(
-            matches, evidence, context
-        )
+        (
+            hypotheses,
+            check_unknowns,
+            had_real_check,
+            had_attempted,
+            top_supported,
+        ) = _build_hypotheses(matches, evidence, context)
         what_missing: list[str] = []
         if not had_real_check:
             what_missing.append(_ENV_NOT_CHECKED)
@@ -244,8 +256,23 @@ def explain_template(
                 what_missing.append(_PROJECT_ROOT_SKIPPED)
     else:
         hypotheses = []
+        had_real_check = False
+        had_attempted = False
         top_supported = False
         what_missing = ["No known rule for this error", _ENV_NOT_CHECKED]
+
+    if evidence is None:
+        evidence_outcome: Literal["checked", "unknown", "none", "disabled"] = "disabled"
+        evidence_checked_at: str | None = None
+    elif had_real_check and now_utc is not None:
+        evidence_outcome = "checked"
+        evidence_checked_at = now_utc.isoformat()
+    elif had_attempted:
+        evidence_outcome = "unknown"
+        evidence_checked_at = None
+    else:
+        evidence_outcome = "none"
+        evidence_checked_at = None
 
     confidence = _confidence_for(matches, top_hypothesis_supported=top_supported)
 
@@ -260,6 +287,7 @@ def explain_template(
         signals=signals.as_descriptions(),
         schema_version=EXPLANATION_SCHEMA_VERSION,
         evidence_checked_at=evidence_checked_at,
+        evidence_outcome=evidence_outcome,
         template_hash=template_hash,
     )
 

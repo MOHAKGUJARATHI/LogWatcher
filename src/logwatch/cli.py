@@ -973,13 +973,22 @@ def explain(
         else:
             console.print(Text("  - (none)"))
 
-        if explanation.evidence_checked_at is not None:
+        if (
+            explanation.evidence_outcome == "checked"
+            and explanation.evidence_checked_at is not None
+        ):
             console.print(
                 Text(
                     f"Evidence checked {explanation.evidence_checked_at}. "
                     "Checks describe THIS machine only."
                 )
             )
+        elif explanation.evidence_outcome == "unknown":
+            console.print(
+                Text("Local checks could not run (see 'What I could not see').")
+            )
+        elif explanation.evidence_outcome == "none":
+            console.print(Text("No local checks apply to this error."))
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc).lower():
             typer.echo("Database busy, try again in a moment")

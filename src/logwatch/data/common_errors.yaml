@@ -1,5 +1,5 @@
 - id: connection_refused
-  match: "ECONNREFUSED|Connection refused|actively refused"
+  match: "ECONNREFUSED|WSAECONNREFUSED|Connection refused|actively refused|WinError 10061\\b"
   exceptions: ["ConnectionRefusedError", "ConnectException"]
   errno: ["ECONNREFUSED"]
   causes:
@@ -16,12 +16,15 @@
   examples:
     - "ConnectionRefusedError: [Errno 111] ECONNREFUSED 127.0.0.1:5432"
     - "java.net.ConnectException: Connection refused to localhost:8080"
+    - "WinError 10061 No connection could be made because the target machine actively refused it"
+    - "socket error WSAECONNREFUSED on port 6379"
   near_misses:
     - "INFO request refused by rate limiter policy"
     - "Connection established to 127.0.0.1:5432"
+    - "user 10061 logged in"
 
 - id: connection_reset
-  match: "ECONNRESET|Connection reset by peer|broken pipe|EPIPE"
+  match: "ECONNRESET|WSAECONNRESET|Connection reset by peer|broken pipe|EPIPE|WinError 10054\\b"
   exceptions: ["ConnectionResetError", "BrokenPipeError"]
   errno: ["ECONNRESET", "EPIPE"]
   causes:
@@ -37,12 +40,15 @@
   examples:
     - "ConnectionResetError: [Errno 104] Connection reset by peer"
     - "read ECONNRESET on socket connection"
+    - "ConnectionResetError: [WinError 10054] An existing connection was forcibly closed by the remote host"
+    - "socket error WSAECONNRESET reading response"
   near_misses:
     - "Password reset link sent to user"
     - "INFO connection pool settings reset to defaults"
+    - "request id 10054 completed"
 
 - id: timeout
-  match: "ETIMEDOUT|timed out|read timeout|connect timeout|deadline exceeded"
+  match: "ETIMEDOUT|WSAETIMEDOUT|\\btimed[ _-]?out\\b|\\btimeout\\s+(?:after|exceeded|waiting|error|connecting|reading)|read timeout|connect timeout|deadline exceeded|WinError 10060\\b"
   exceptions: ["TimeoutError", "SocketTimeoutException", "ReadTimeout", "ConnectTimeout"]
   errno: ["ETIMEDOUT"]
   causes:
@@ -58,12 +64,17 @@
   examples:
     - "TimeoutError: [Errno 110] ETIMEDOUT connecting to upstream"
     - "requests.exceptions.ReadTimeout: HTTPSConnectionPool timed out"
+    - "DB timeout after 4516ms for user 1779"
+    - "context deadline exceeded calling upstream"
+    - "TimeoutError: [WinError 10060] A connection attempt failed"
+    - "socket error WSAETIMEDOUT connecting to host"
   near_misses:
     - "Starting server with timeout=30"
     - "Request completed before the timeout"
+    - "user 10060 logged in"
 
 - id: dns_failure
-  match: "ENOTFOUND|getaddrinfo failed|name or service not known|Temporary failure in name resolution|UnknownHostException"
+  match: "\\bENOTFOUND\\b|getaddrinfo failed|name or service not known|Temporary failure in name resolution|UnknownHostException"
   exceptions: ["gaierror", "UnknownHostException"]
   errno: ["ENOTFOUND"]
   causes:
@@ -120,7 +131,7 @@
     - "Attribute validation completed for user form"
 
 - id: file_not_found
-  match: "No such file or directory|cannot find the path specified|ENOENT"
+  match: "No such file or directory|cannot find the path specified|ENOENT|WinError 2\\b|WinError 3\\b"
   exceptions: ["FileNotFoundError", "FileNotFoundException"]
   errno: ["ENOENT"]
   causes:
@@ -136,12 +147,15 @@
   examples:
     - "FileNotFoundError: [Errno 2] No such file or directory: '/var/app/data.json'"
     - "Error: ENOENT: no such file or directory, open 'config.yml'"
+    - "FileNotFoundError: [WinError 2] The system cannot find the file specified"
+    - "FileNotFoundError: [WinError 3] The system cannot find the path specified"
   near_misses:
     - "INFO optional override file absent, continuing"
     - "INFO file uploaded successfully to storage"
+    - "WinError 20 unknown code"
 
 - id: permission_denied
-  match: "Permission denied|Access is denied|EACCES"
+  match: "Permission denied|Access is denied|EACCES|WinError 5\\b"
   exceptions: ["PermissionError", "AccessDeniedException"]
   errno: ["EACCES"]
   causes:
@@ -154,12 +168,14 @@
   examples:
     - "PermissionError: [Errno 13] Permission denied: '/etc/app/secret.conf'"
     - "Error: EACCES: permission denied, open '/var/log/app.log'"
+    - "PermissionError: [WinError 5] Access is denied"
   near_misses:
     - "INFO permission check passed for user"
     - "INFO role permissions updated by admin"
+    - "WinError 50 unexpected status"
 
 - id: address_in_use
-  match: "Address already in use|Only one usage of each socket address|EADDRINUSE"
+  match: "Address already in use|Only one usage of each socket address|EADDRINUSE|WSAEADDRINUSE|WinError 10048\\b"
   exceptions: ["BindException"]
   errno: ["EADDRINUSE"]
   causes:
@@ -173,9 +189,12 @@
   examples:
     - "OSError: [Errno 98] Address already in use"
     - "Error: listen EADDRINUSE: address already in use 0.0.0.0:8080"
+    - "OSError: [WinError 10048] Only one usage of each socket address is normally permitted"
+    - "socket bind failed with WSAEADDRINUSE on port 8000"
   near_misses:
     - "INFO bound server address 0.0.0.0:8080"
     - "INFO email address updated for account"
+    - "order 10048 shipped"
 
 - id: out_of_memory
   match: "OOMKilled|out of memory|Cannot allocate memory|Java heap space"

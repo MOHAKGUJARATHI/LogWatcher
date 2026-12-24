@@ -24,9 +24,9 @@
     - "user 10061 logged in"
 
 - id: connection_reset
-  match: "ECONNRESET|WSAECONNRESET|Connection reset by peer|broken pipe|EPIPE|WinError 10054\\b"
-  exceptions: ["ConnectionResetError", "BrokenPipeError"]
-  errno: ["ECONNRESET", "EPIPE"]
+  match: "ECONNRESET|WSAECONNRESET|Connection reset by peer|WinError 10054\\b"
+  exceptions: ["ConnectionResetError"]
+  errno: ["ECONNRESET"]
   causes:
     - cause: "Remote server or proxy closed the connection unexpectedly"
       likelihood: high
@@ -92,7 +92,7 @@
     - "Resolved hostname service.internal successfully"
 
 - id: module_not_found
-  match: "No module named|cannot find module|ImportError"
+  match: "No module named|ImportError"
   exceptions: ["ModuleNotFoundError", "ImportError"]
   causes:
     - cause: "Dependency is not installed in the active virtual environment"
@@ -113,8 +113,7 @@
     - "Module initialized in 12ms"
 
 - id: none_attribute_error
-  match: "'NoneType' object has no attribute|NullPointerException|Cannot read propert"
-  exceptions: ["AttributeError", "NullPointerException"]
+  match: "'NoneType' object has no attribute"
   causes:
     - cause: "A lookup, query, or API call returned None/null unexpectedly"
       likelihood: high
@@ -125,7 +124,7 @@
       verify: "Verify required configuration keys are present (without printing secret values)"
   examples:
     - "AttributeError: 'NoneType' object has no attribute 'strip'"
-    - "java.lang.NullPointerException at App.run(App.java:14)"
+    - "AttributeError: 'NoneType' object has no attribute 'get'"
   near_misses:
     - "INFO optional profile field is None, using default"
     - "Attribute validation completed for user form"
@@ -155,7 +154,7 @@
     - "WinError 20 unknown code"
 
 - id: permission_denied
-  match: "Permission denied|Access is denied|EACCES|WinError 5\\b"
+  match: "Permission denied(?! \\(publickey)|Access is denied|EACCES|WinError 5\\b"
   exceptions: ["PermissionError", "AccessDeniedException"]
   errno: ["EACCES"]
   causes:
@@ -197,7 +196,7 @@
     - "order 10048 shipped"
 
 - id: out_of_memory
-  match: "OOMKilled|out of memory|Cannot allocate memory|Java heap space"
+  match: "OOMKilled|(?<!heap )out of memory|Cannot allocate memory|Java heap space"
   exceptions: ["MemoryError", "OutOfMemoryError"]
   causes:
     - cause: "Memory leak or unbounded buffer/cache growth"
@@ -288,8 +287,8 @@
     - "HTTP 200 OK remaining quota 950"
 
 - id: http_5xx_upstream
-  match: "HTTP(?: status)?[ =:]*50[0234]|Bad Gateway|Service Unavailable|Gateway Timeout"
-  http_status: [500, 502, 503, 504]
+  match: "HTTP(?: status)?[ =:]*50[023]|Bad Gateway|Service Unavailable"
+  http_status: [500, 502, 503]
   causes:
     - cause: "Upstream service failed internally or is temporarily unavailable"
       likelihood: high
@@ -308,8 +307,8 @@
     - "HTTP 204 No Content in 8ms"
 
 - id: db_connection_failure
-  match: "too many connections|remaining connection slots|OperationalError:.*connect|SQLTransientConnectionException|connection pool exhausted"
-  exceptions: ["OperationalError", "SQLTransientConnectionException"]
+  match: "too many connections|remaining connection slots|OperationalError:.*connect|SQLTransientConnectionException"
+  exceptions: ["SQLTransientConnectionException"]
   causes:
     - cause: "Database connection pool is exhausted or connections are leaked"
       likelihood: high
@@ -346,3 +345,566 @@
   near_misses:
     - "INFO TLS certificate valid for 84 more days"
     - "INFO loaded system CA bundle"
+
+- id: python_key_error
+  match: "\\bKeyError:"
+  exceptions: ["KeyError"]
+  causes:
+    - cause: "Expected key is missing from a dictionary or JSON payload"
+      likelihood: high
+      verify: "Inspect the keys present in the input mapping before the lookup line"
+      evidence_checks: ["recent_git_change"]
+    - cause: "Upstream schema or config key name changed"
+      likelihood: medium
+      verify: "Compare the expected key name against the current payload or config structure"
+  examples:
+    - "KeyError: 'user_id'"
+    - "Traceback line raised KeyError: 'session'"
+  near_misses:
+    - "INFO keyboard shortcut registered"
+    - "INFO cache key lookup succeeded"
+
+- id: python_index_error
+  match: "\\bIndexError:"
+  exceptions: ["IndexError"]
+  causes:
+    - cause: "Sequence or list was empty or shorter than expected"
+      likelihood: high
+      verify: "Inspect the sequence length and input data right before the indexed access"
+      evidence_checks: ["recent_git_change"]
+    - cause: "Off-by-one loop bound or split result mismatch"
+      likelihood: medium
+      verify: "Compare the index calculation against the bounds of the sequence"
+  examples:
+    - "IndexError: list index out of range"
+    - "IndexError: tuple index out of range"
+  near_misses:
+    - "INFO search index rebuilt in 42ms"
+    - "INFO indexed 1200 documents"
+
+- id: python_value_error
+  match: "\\bValueError:"
+  exceptions: ["ValueError"]
+  causes:
+    - cause: "Input data had the right type but an invalid format or out-of-range value"
+      likelihood: high
+      verify: "Inspect the raw value passed into the failing conversion or validator"
+      evidence_checks: ["recent_git_change"]
+    - cause: "Unexpected delimiter, empty string, or malformed literal"
+      likelihood: medium
+      verify: "Compare the offending input against what the function expects"
+  examples:
+    - "ValueError: invalid literal for int() with base 10: 'abc'"
+    - "ValueError: not enough values to unpack (expected 3, got 2)"
+  near_misses:
+    - "INFO validation value check passed"
+    - "INFO default value applied for missing field"
+
+- id: python_type_error
+  match: "\\bTypeError:(?! Cannot read propert| 'NoneType' object has no attribute)"
+  causes:
+    - cause: "Function received an argument of the wrong type or None"
+      likelihood: high
+      verify: "Inspect the argument types and caller signature at the failing frame"
+      evidence_checks: ["recent_git_change"]
+    - cause: "Call signature changed (missing, extra, or unexpected keyword argument)"
+      likelihood: medium
+      verify: "Compare caller arguments against the target function definition"
+  examples:
+    - "TypeError: unsupported operand type(s) for +: 'int' and 'str'"
+    - "TypeError: process() missing 1 required positional argument: 'payload'"
+  near_misses:
+    - "INFO content type checked: application/json"
+    - "INFO schema type mapping loaded"
+
+- id: python_attribute_error
+  match: "AttributeError: (?!'NoneType' )"
+  causes:
+    - cause: "Object does not define the accessed attribute or method (wrong type or typo)"
+      likelihood: high
+      verify: "Inspect the runtime type of the object and check the attribute name spelling"
+      evidence_checks: ["recent_git_change"]
+    - cause: "Library version mismatch removed or renamed an attribute"
+      likelihood: medium
+      verify: "Compare the installed library version against the API used in the traceback"
+  examples:
+    - "AttributeError: 'User' object has no attribute 'email'"
+    - "AttributeError: module 'app.utils' has no attribute 'format_id'"
+  near_misses:
+    - "INFO object attributes serialized"
+    - "INFO custom attribute filter enabled"
+
+- id: python_name_error
+  match: "\\bNameError:"
+  exceptions: ["NameError"]
+  causes:
+    - cause: "Referenced variable or function name is misspelled or missing an import"
+      likelihood: high
+      verify: "Check spelling and imports in the module shown in the traceback"
+      evidence_checks: ["recent_git_change"]
+    - cause: "Variable is referenced before assignment in that scope or conditional branch"
+      likelihood: medium
+      verify: "Inspect the control flow path leading to the failing line"
+  examples:
+    - "NameError: name 'total_amount' is not defined"
+    - "NameError: name 'cfg' is not defined"
+  near_misses:
+    - "INFO namespace initialized cleanly"
+    - "INFO resolved service name successfully"
+
+- id: python_recursion_error
+  match: "\\bRecursionError:|maximum recursion depth exceeded"
+  exceptions: ["RecursionError"]
+  causes:
+    - cause: "Recursive function is missing or bypassing its base case"
+      likelihood: high
+      verify: "Inspect the repeated frames in the traceback to identify the cycle"
+      evidence_checks: ["recent_git_change"]
+    - cause: "Input contains a cyclic data structure or unexpectedly deep nesting"
+      likelihood: medium
+      verify: "Inspect the shape and nesting depth of the input being processed"
+  examples:
+    - "RecursionError: maximum recursion depth exceeded while calling a Python object"
+    - "RecursionError: maximum recursion depth exceeded in comparison"
+  near_misses:
+    - "INFO traversed nested tree depth 4"
+    - "INFO recursive config merge finished"
+
+- id: python_unicode_error
+  match: "\\bUnicode(?:Decode|Encode)Error:"
+  exceptions: ["UnicodeDecodeError", "UnicodeEncodeError"]
+  causes:
+    - cause: "Text encoding mismatch between input bytes and decoder"
+      likelihood: high
+      verify: "Inspect the byte encoding of the input source and the encoding specified at the read site"
+    - cause: "Output stream or console encoding cannot represent characters in the string"
+      likelihood: medium
+      verify: "Check the active locale and stream encoding settings"
+  examples:
+    - "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 12"
+    - "UnicodeEncodeError: 'charmap' codec can't encode character in position 4"
+  near_misses:
+    - "INFO unicode normalization finished"
+    - "INFO decoded UTF-8 payload of 128 bytes"
+
+- id: json_decode_error
+  match: "\\bJSONDecodeError:|Unexpected token .* in JSON|invalid JSON"
+  exceptions: ["JSONDecodeError"]
+  causes:
+    - cause: "Payload is empty, truncated, or contains non-JSON text (such as an HTML error page)"
+      likelihood: high
+      verify: "Inspect the raw response or file prefix (avoid printing sensitive values)"
+    - cause: "Malformed syntax such as trailing commas or unquoted keys"
+      likelihood: medium
+      verify: "Check the reported line and column in the source JSON"
+  examples:
+    - "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)"
+    - "SyntaxError: Unexpected token < in JSON at position 0"
+  near_misses:
+    - "INFO parsed JSON body in 2ms"
+    - "INFO JSON schema validation enabled"
+
+- id: js_undefined_property
+  match: "Cannot read propert(?:y|ies)(?: '[^']+')? of (?:undefined|null)|is not a function"
+  causes:
+    - cause: "Variable or API field was undefined or null when accessed"
+      likelihood: high
+      verify: "Inspect the data returned right before the failing property access"
+      evidence_checks: ["recent_git_change"]
+    - cause: "Mismatch between expected object shape and actual response payload"
+      likelihood: medium
+      verify: "Compare the expected field path against the actual response structure"
+  examples:
+    - "TypeError: Cannot read properties of undefined (reading 'map')"
+    - "TypeError: Cannot read property 'id' of null"
+  near_misses:
+    - "INFO loaded 12 user properties"
+    - "INFO optional field undefined, skipping"
+
+- id: js_heap_oom
+  match: "JavaScript heap out of memory|FATAL ERROR:.*heap limit"
+  causes:
+    - cause: "Node.js process exceeded its heap limit due to large data or a memory leak"
+      likelihood: high
+      verify: "Monitor process memory growth over time and inspect recent workload sizes"
+      evidence_checks: ["memory_pressure"]
+    - cause: "Build, bundle, or batch step loaded too many objects at once"
+      likelihood: medium
+      verify: "Compare heap usage across steps and check input sizes"
+  examples:
+    - "FATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory"
+    - "JavaScript heap out of memory while building bundle"
+  near_misses:
+    - "INFO heap snapshot saved to disk"
+    - "INFO heap usage 140MB"
+
+- id: node_module_not_found
+  match: "Cannot find module|MODULE_NOT_FOUND"
+  causes:
+    - cause: "Package is missing from installed dependencies or lockfile"
+      likelihood: high
+      verify: "Inspect the dependency manifest and verify whether the module directory exists"
+    - cause: "Relative import path typo or wrong file extension"
+      likelihood: medium
+      verify: "Compare the import path in the error against the actual file path on disk"
+  examples:
+    - "Error: Cannot find module 'express'"
+    - "Error [ERR_MODULE_NOT_FOUND]: Cannot find module './helpers'"
+  near_misses:
+    - "INFO module loader initialized"
+    - "INFO cached module lookup completed"
+
+- id: java_null_pointer
+  match: "\\bNullPointerException\\b"
+  exceptions: ["NullPointerException"]
+  causes:
+    - cause: "Method call or field dereference on a null reference"
+      likelihood: high
+      verify: "Inspect the line in the stack trace and check which upstream call returned null"
+      evidence_checks: ["recent_git_change"]
+    - cause: "Dependency injection or configuration field was left uninitialized"
+      likelihood: medium
+      verify: "Check initialization order and required configuration fields"
+  examples:
+    - "java.lang.NullPointerException: Cannot invoke method on null object"
+    - "Exception in thread main java.lang.NullPointerException at App.run(App.java:14)"
+  near_misses:
+    - "INFO null check skipped optional field"
+    - "INFO pointer metrics recorded"
+
+- id: java_class_not_found
+  match: "\\bClassNotFoundException\\b|\\bNoClassDefFoundError\\b"
+  exceptions: ["ClassNotFoundException", "NoClassDefFoundError"]
+  causes:
+    - cause: "Required JAR or class is missing from the runtime classpath"
+      likelihood: high
+      verify: "Inspect the runtime classpath and verify the missing artifact is included"
+    - cause: "Dependency version mismatch or static initializer failure"
+      likelihood: medium
+      verify: "Look earlier in the logs for an ExceptionInInitializerError or version conflict"
+  examples:
+    - "java.lang.ClassNotFoundException: com.example.Driver"
+    - "java.lang.NoClassDefFoundError: org/example/Service"
+  near_misses:
+    - "INFO loaded class registry with 42 entries"
+    - "INFO class metadata cached"
+
+- id: java_stack_overflow
+  match: "\\bStackOverflowError\\b"
+  exceptions: ["StackOverflowError"]
+  causes:
+    - cause: "Unbounded recursion or cyclic object graph traversal"
+      likelihood: high
+      verify: "Inspect the repeating method frames at the top of the stack trace"
+    - cause: "Deep call chain exceeded the JVM thread stack size"
+      likelihood: medium
+      verify: "Check input depth and compare against thread stack configuration"
+  examples:
+    - "java.lang.StackOverflowError at com.example.Node.walk(Node.java:32)"
+    - "Exception in thread worker java.lang.StackOverflowError"
+  near_misses:
+    - "INFO stack depth metric recorded: 12"
+    - "INFO buffer overflow protection active"
+
+- id: http_404
+  match: "HTTP(?: status)?[ =:]*404|\\b404 Not Found\\b"
+  http_status: [404]
+  causes:
+    - cause: "Requested URL path or route does not exist on the target server"
+      likelihood: high
+      verify: "Compare the requested path and HTTP method against the server route definitions"
+    - cause: "Resource ID was deleted, not yet created, or wrong environment is targeted"
+      likelihood: medium
+      verify: "Check the target base URL and confirm the referenced resource exists"
+  examples:
+    - "HTTP 404 Not Found GET /api/v1/orders/99"
+    - "Request failed with status 404 on endpoint /missing"
+  near_misses:
+    - "INFO processed 404 records in batch"
+    - "HTTP 200 OK GET /api/v1/orders"
+
+- id: http_400_422
+  match: "HTTP(?: status)?[ =:]*(?:400|422)|\\b400 Bad Request\\b|\\b422 Unprocessable Entity\\b"
+  http_status: [400, 422]
+  causes:
+    - cause: "Request payload failed schema or validation rules"
+      likelihood: high
+      verify: "Inspect the response error body for specific invalid or missing field names"
+    - cause: "Malformed headers, query parameters, or JSON syntax in the request"
+      likelihood: medium
+      verify: "Compare the request structure against the API specification"
+  examples:
+    - "HTTP 400 Bad Request calling /api/users"
+    - "HTTP status 422 Unprocessable Entity: validation failed"
+  near_misses:
+    - "INFO queue size reached 400 items"
+    - "HTTP 201 Created calling /api/users"
+
+- id: http_413
+  match: "HTTP(?: status)?[ =:]*413|Payload Too Large|Request Entity Too Large"
+  http_status: [413]
+  causes:
+    - cause: "Request body or upload exceeded the server or proxy size limit"
+      likelihood: high
+      verify: "Compare the failing request size against configured body-size limits on proxy and app"
+    - cause: "Batch request was not chunked into smaller payloads"
+      likelihood: medium
+      verify: "Check item count and payload byte size for the failing call"
+  examples:
+    - "HTTP 413 Payload Too Large uploading attachment"
+    - "413 Request Entity Too Large returned by proxy"
+  near_misses:
+    - "INFO uploaded 413 bytes successfully"
+    - "HTTP 200 OK payload accepted"
+
+- id: http_504_gateway_timeout
+  match: "HTTP(?: status)?[ =:]*504|Gateway Timeout"
+  http_status: [504]
+  causes:
+    - cause: "Upstream backend took longer than the proxy or gateway timeout window"
+      likelihood: high
+      verify: "Compare backend response latency at this timestamp against gateway timeout settings"
+    - cause: "Upstream service was saturated or stalled on a slow query"
+      likelihood: medium
+      verify: "Check upstream CPU, queue depth, and slow operation logs at the same time"
+  examples:
+    - "HTTP 504 Gateway Timeout from edge proxy"
+    - "Upstream returned status 504 on POST /report"
+  near_misses:
+    - "INFO synced 504 rows from mirror"
+    - "HTTP 200 OK from gateway"
+
+- id: sql_deadlock
+  match: "deadlock detected|Deadlock found when trying to get lock|Lock wait timeout exceeded"
+  causes:
+    - cause: "Two or more transactions acquired row or table locks in conflicting order"
+      likelihood: high
+      verify: "Inspect database deadlock logs to compare the competing statements and lock order"
+    - cause: "Long-running transaction held locks while concurrent writers retried"
+      likelihood: medium
+      verify: "Check active transaction durations and concurrency around the timestamp"
+  examples:
+    - "ERROR: deadlock detected: Process 12 waits for ShareLock"
+    - "Deadlock found when trying to get lock; try restarting transaction"
+  near_misses:
+    - "INFO lock acquired in 1ms"
+    - "INFO advisory lock released cleanly"
+
+- id: sql_relation_missing
+  match: "relation \".+\" does not exist|no such table:|Table '.+' doesn't exist"
+  causes:
+    - cause: "Database migrations have not been applied or target the wrong schema/database"
+      likelihood: high
+      verify: "Check which database/schema the app is connected to and list existing tables"
+    - cause: "Table name typo or case-sensitivity mismatch in the SQL query"
+      likelihood: medium
+      verify: "Compare the table name in the query against the actual schema definitions"
+  examples:
+    - "ERROR: relation \"orders\" does not exist"
+    - "sqlite3.OperationalError: no such table: sessions"
+  near_misses:
+    - "INFO verified table orders has 120 rows"
+    - "INFO table migration status up to date"
+
+- id: sql_unique_violation
+  match: "UniqueViolation|duplicate key value violates unique constraint|UNIQUE constraint failed|Duplicate entry .* for key"
+  exceptions: ["UniqueViolation"]
+  causes:
+    - cause: "Record with the same unique key already exists (duplicate submission or retry)"
+      likelihood: high
+      verify: "Inspect the constraint name and check existing rows matching the key value"
+    - cause: "Race condition between concurrent check-then-insert requests"
+      likelihood: medium
+      verify: "Check logs for overlapping requests targeting the same entity within milliseconds"
+  examples:
+    - "psycopg2.errors.UniqueViolation: duplicate key value violates unique constraint"
+    - "sqlite3.IntegrityError: UNIQUE constraint failed: users.email"
+  near_misses:
+    - "INFO unique index scan completed"
+    - "INFO inserted 1 unique record"
+
+- id: db_auth_failed
+  match: "password authentication failed|Access denied for user|authentication failed for role"
+  causes:
+    - cause: "Database username or password is wrong, rotated, or missing"
+      likelihood: high
+      verify: "Verify database credential env vars are present (names only, never print values)"
+      evidence_checks: ["env_var_set"]
+    - cause: "User account lacks login privilege from the client host"
+      likelihood: medium
+      verify: "Check database host-based access rules and account permissions"
+  examples:
+    - "FATAL: password authentication failed for user \"app\""
+    - "Access denied for user 'service'@'localhost'"
+  near_misses:
+    - "INFO password policy check succeeded"
+    - "INFO user authentication completed"
+
+- id: db_pool_exhausted
+  match: "connection pool exhausted|Timeout waiting for connection from pool|QueuePool limit of|PoolTimeout"
+  exceptions: ["PoolTimeout"]
+  causes:
+    - cause: "Active queries are slow or traffic spiked, filling all pooled connections"
+      likelihood: high
+      verify: "Check active vs maximum pool size and slow query counts at the same timestamp"
+    - cause: "Connections are checked out and not reliably returned/closed"
+      likelihood: medium
+      verify: "Inspect code paths around transactions and exception handling for leaked connections"
+  examples:
+    - "PoolTimeout: could not acquire connection within 30s"
+    - "QueuePool limit of 5 overflow 10 reached"
+    - "Error: connection pool exhausted after waiting for idle slot"
+  near_misses:
+    - "INFO pool initialized with 10 connections"
+    - "INFO connection returned to pool"
+
+- id: redis_connection
+  match: "redis\\.exceptions\\.ConnectionError|Redis connection to .* failed|Error connecting to Redis"
+  causes:
+    - cause: "Redis server is stopped, unreachable, or listening on a different address/port"
+      likelihood: high
+      verify: "Check whether Redis is running and reachable at the configured host and port"
+      evidence_checks: ["port_listening"]
+    - cause: "Network ACL, firewall, or max-clients limit rejected the connection"
+      likelihood: medium
+      verify: "Inspect Redis connectivity logs and active client count"
+  examples:
+    - "redis.exceptions.ConnectionError: Error connecting to Redis localhost:6379"
+    - "Error: Redis connection to 127.0.0.1:6379 failed"
+  near_misses:
+    - "INFO Redis cache hit rate 94%"
+    - "INFO connected to Redis cluster"
+
+- id: mongo_server_selection
+  match: "ServerSelectionTimeoutError|MongoNetworkError|No suitable servers found"
+  exceptions: ["ServerSelectionTimeoutError", "MongoNetworkError"]
+  causes:
+    - cause: "MongoDB instance or replica set primary is down or unreachable"
+      likelihood: high
+      verify: "Check MongoDB service health and network reachability to configured hosts/ports"
+      evidence_checks: ["port_listening"]
+    - cause: "Replica set name, TLS settings, or host allowlist does not match the client"
+      likelihood: medium
+      verify: "Compare client connection options against the cluster configuration"
+  examples:
+    - "pymongo.errors.ServerSelectionTimeoutError: localhost:27017 unreachable"
+    - "MongoNetworkError: failed to connect to server mongo.local:27017"
+  near_misses:
+    - "INFO MongoDB query completed in 6ms"
+    - "INFO server selection strategy set to primary"
+
+- id: docker_daemon_down
+  match: "Cannot connect to the Docker daemon|Is the docker daemon running|docker\\.sock"
+  causes:
+    - cause: "Docker engine service is not running on this host"
+      likelihood: high
+      verify: "Check whether the Docker service/daemon is currently active"
+    - cause: "Current user lacks permission to access the Docker socket or pipe"
+      likelihood: medium
+      verify: "Inspect user group membership and socket permissions for the running user"
+  examples:
+    - "Cannot connect to the Docker daemon at unix:///var/run/docker.sock"
+    - "Is the docker daemon running on this host?"
+  near_misses:
+    - "INFO Docker container started successfully"
+    - "INFO image layer pulled from registry"
+
+- id: k8s_crashloop_or_imagepull
+  match: "CrashLoopBackOff|ImagePullBackOff|ErrImagePull"
+  causes:
+    - cause: "Container exits repeatedly on startup due to app crash or missing configuration"
+      likelihood: high
+      verify: "Inspect the previous container instance logs and exit code"
+    - cause: "Image name/tag does not exist or registry credentials are missing/expired"
+      likelihood: medium
+      verify: "Inspect pod events for pull errors and verify the image tag and registry access"
+  examples:
+    - "Pod api-7d9f status changed to CrashLoopBackOff"
+    - "Failed to pull image: ImagePullBackOff"
+  near_misses:
+    - "INFO container image verified locally"
+    - "INFO pod transitioned to Running"
+
+- id: ssh_auth_failed
+  match: "Permission denied \\(publickey|ssh_exchange_identification|Host key verification failed"
+  causes:
+    - cause: "SSH key is missing, wrong user was specified, or key is not authorized on remote host"
+      likelihood: high
+      verify: "Check the SSH username, key path, and authorized keys configuration"
+    - cause: "Remote host key changed or is missing from known hosts"
+      likelihood: medium
+      verify: "Compare the presented host key fingerprint against the expected server fingerprint"
+  examples:
+    - "user@host: Permission denied (publickey,password)."
+    - "Host key verification failed."
+  near_misses:
+    - "INFO SSH tunnel established"
+    - "INFO publickey fingerprint logged for audit"
+
+- id: broken_pipe
+  match: "\\bbroken pipe\\b|\\bEPIPE\\b|\\bBrokenPipeError\\b"
+  exceptions: ["BrokenPipeError"]
+  errno: ["EPIPE"]
+  causes:
+    - cause: "Downstream reader, client, or pipe closed before the writer finished sending"
+      likelihood: high
+      verify: "Check whether the receiving process exited early or client cancelled the request"
+    - cause: "Idle connection or intermediary proxy terminated the stream mid-write"
+      likelihood: medium
+      verify: "Check proxy and client timeouts around the matching timestamp"
+  examples:
+    - "BrokenPipeError: [Errno 32] Broken pipe"
+    - "write EPIPE while sending response chunk"
+  near_misses:
+    - "INFO pipeline stage 2 completed"
+    - "INFO pipe buffer size set to 64KB"
+
+- id: token_expired
+  match: "token (?:has )?expired|jwt expired|TokenExpiredError|ExpiredSignatureError"
+  exceptions: ["TokenExpiredError", "ExpiredSignatureError"]
+  causes:
+    - cause: "Authentication token exceeded its expiration time without being refreshed"
+      likelihood: high
+      verify: "Check token refresh flow and whether auth env vars are configured (names only)"
+      evidence_checks: ["env_var_set"]
+    - cause: "Clock skew between token issuer and verifier caused premature expiry"
+      likelihood: medium
+      verify: "Compare local system UTC time against the token issuer clock"
+  examples:
+    - "jwt.exceptions.ExpiredSignatureError: Signature has expired"
+    - "TokenExpiredError: jwt expired at 2026-01-01"
+  near_misses:
+    - "INFO token issued with 3600s lifetime"
+    - "INFO cache entry expired and evicted"
+
+- id: gunicorn_worker_timeout
+  match: "WORKER TIMEOUT|CRITICAL WORKER TIMEOUT"
+  causes:
+    - cause: "Request handler blocked longer than the worker timeout (slow I/O or lock wait)"
+      likelihood: high
+      verify: "Check application logs for slow queries or external calls right before the timeout"
+    - cause: "Worker process stalled due to CPU saturation or memory exhaustion"
+      likelihood: medium
+      verify: "Inspect host CPU and memory usage at the matching timestamp"
+  examples:
+    - "[CRITICAL] WORKER TIMEOUT (pid:4821)"
+    - "gunicorn error: WORKER TIMEOUT while handling request"
+  near_misses:
+    - "INFO worker pool ready with 4 workers"
+    - "INFO graceful worker shutdown finished"
+
+- id: nginx_upstream_closed
+  match: "upstream prematurely closed connection|no live upstreams while connecting"
+  causes:
+    - cause: "Backend process crashed, restarted, or closed the connection before sending headers"
+      likelihood: high
+      verify: "Check upstream application logs at the exact timestamp for crashes or OOM events"
+    - cause: "Backend keep-alive timeout is shorter than the reverse proxy keep-alive timeout"
+      likelihood: medium
+      verify: "Compare proxy and upstream keep-alive and idle timeout settings"
+  examples:
+    - "upstream prematurely closed connection while reading response header from upstream"
+    - "no live upstreams while connecting to upstream"
+  near_misses:
+    - "INFO upstream health check succeeded"
+    - "INFO closed idle client connection normally"

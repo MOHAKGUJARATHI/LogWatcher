@@ -259,7 +259,15 @@ def test_lock_refused_while_active_and_released_on_exit(
     db_path = tmp_path / "lock.db"
     cfg = _write_cfg(tmp_path, db_path)
     lock_path = tmp_path / "watch.lock.json"
-    now_iso = datetime.now(timezone.utc).isoformat()
+    fixed_now = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+    monkeypatch.setattr("logwatch.cli.datetime", _FrozenDateTime)
+    now_iso = fixed_now.isoformat()
     lock_path.write_text(
         json.dumps({"pid": 7777, "file": "x.log", "started_at": now_iso, "updated_at": now_iso}),
         encoding="utf-8",

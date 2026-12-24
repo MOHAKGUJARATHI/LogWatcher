@@ -42,6 +42,8 @@ app = typer.Typer(help="Local-first log monitoring agent.")
 _LOCK_FILENAME = "watch.lock.json"
 _LOCK_STALE_SECONDS = 60.0
 _LOCK_REFRESH_SECONDS = 10.0
+_LOCK_REPLACE_RETRIES = 5
+_LOCK_REPLACE_WAIT_SECONDS = 0.02
 _SINCE_RE = re.compile(r"^([1-9]\d*)([mhd])$")
 _CTRL_SPACE_RE = re.compile(r"[\r\n\t]+")
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -132,11 +134,22 @@ def _is_lock_alive(lock_data: dict[str, Any] | None, now_utc: datetime) -> bool:
     return age < _LOCK_STALE_SECONDS and psutil.pid_exists(pid)
 
 
-def _write_lock_refresh(lock_path: Path, payload: dict[str, Any]) -> None:
-    """Atomically overwrite ``watch.lock.json`` with an updated payload."""
+def _write_lock_refresh(
+    lock_path: Path,
+    payload: dict[str, Any],
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
+    """Atomically overwrite ``watch.lock.json``, retrying transient Windows replace errors."""
     tmp_path = lock_path.with_suffix(".tmp")
     tmp_path.write_text(json.dumps(payload), encoding="utf-8")
-    os.replace(tmp_path, lock_path)
+    for attempt in range(_LOCK_REPLACE_RETRIES):
+        try:
+            os.replace(tmp_path, lock_path)
+            return
+        except OSError:
+            if attempt + 1 < _LOCK_REPLACE_RETRIES:
+                sleep_fn(_LOCK_REPLACE_WAIT_SECONDS)
+    # All retries failed: skip this refresh and try again at the next interval.
 
 
 def _acquire_watch_lock(lock_path: Path, watched_file: str) -> dict[str, Any]:

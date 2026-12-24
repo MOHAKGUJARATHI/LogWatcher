@@ -28,8 +28,11 @@ def _write_cfg(
     return cfg
 
 
+_FIXED_NOW = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
+
+
 def _seed_db(db_path: Path) -> None:
-    now = datetime.now(timezone.utc)
+    now = _FIXED_NOW
     with Store(db_path, clock=lambda: now) as store:
         store.record_event(
             1,
@@ -52,6 +55,7 @@ def test_explain_text_json_and_report_hint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify explain text output, --json equality, footer, and report --id hint."""
+    monkeypatch.setattr(Store, "now_utc", lambda self: _FIXED_NOW)
     db_path = tmp_path / "explain.db"
     _seed_db(db_path)
     cfg = _write_cfg(tmp_path, db_path)
@@ -121,7 +125,8 @@ def test_explain_four_footer_states(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify all 4 footer states and that evidence_checked_at is set only on real results."""
-    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(Store, "now_utc", lambda self: _FIXED_NOW)
+    now = _FIXED_NOW
     db_path = tmp_path / "footers.db"
     with Store(db_path, clock=lambda: now) as store:
         # 1: has port_listening check
